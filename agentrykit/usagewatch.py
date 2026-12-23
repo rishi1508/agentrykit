@@ -57,12 +57,15 @@ def _x(d: str) -> str:
 # ---------------------------------------------------------------- when
 def due(row: dict, now: float, every: int = READ_EVERY_MIN, retry: int = RETRY_MIN) -> bool:
     """Pure. Is this cache row due a read? Never read: yes. Last try failed: `retry` min after it (and not before
-    the page's own hold time). Last try good: `every` min after the reading. every = 0: never."""
+    the page's own hold time). Last try good: `every` min after the reading. A week that fell too early (`doubt`,
+    statustab._week): when the page was not asked for `retry` min. every = 0: never."""
     if every <= 0 or (row.get("hold_until") or 0) > now:
         return False
     tried = row.get("tried") or 0
     if not tried:
         return True
+    if row.get("doubt"):
+        return now - (row.get("asked") or 0) >= retry * 60
     if row.get("error"):                   # store() keeps "error" only while the last try failed
         return now - tried >= retry * 60
     return now - (row.get("at") or tried) >= every * 60
@@ -118,6 +121,13 @@ def _reader(account: str, cwd: Path) -> dict:
     return S.probe(account, cwd)
 
 
+def _second_reader(account: str, cwd: Path) -> dict:
+    """The second reading a doubted week waits for: one quick call, else the /usage screen."""
+    from agentrykit import statustab as S
+    r = S.ask(account, cwd)
+    return _reader(account, cwd) if r.get("error") else r
+
+
 def read_one(account: str, *, reader=None, every: int = READ_EVERY_MIN, retry: int = RETRY_MIN,
              force: bool = False) -> dict | None:
     """Read one login into the shared cache, under the same lock the Status tab uses (another reader
@@ -136,7 +146,7 @@ def read_one(account: str, *, reader=None, every: int = READ_EVERY_MIN, retry: i
         if (row.get("hold_until") or 0) > now or (not force and not due(row, now, every, retry)):
             return None
         try:
-            reading = (reader or _reader)(account, S.probe_dir())
+            reading = (reader or (_second_reader if row.get("doubt") else _reader))(account, S.probe_dir())
         except Exception as e:  # noqa: BLE001 - a reader bug is stored as a failed read, never raised
             reading = {"error": str(e)[:120]}
         S.store(account, reading, path)

@@ -32,5 +32,15 @@ class RealSessionFilterTest(unittest.TestCase):
         self.assertEqual(self.sessions([("agentrykit-x", f"{tmp}-other/repo")]), set())
 
 
+class RealDirsTest(unittest.TestCase):
+    def test_a_checkout_in_the_state_folder_is_writable_and_its_neighbours_are_not(self):
+        """A merge train runs in <state dir>/train-wt: pytest's own cache there was refused, so every train failed."""
+        with mock.patch.multiple(suite_guard, REAL_DIRS=("/r/state/agentrykit",), CHECKOUT="/r/state/agentrykit/p/train-wt"):
+            self.assertFalse(suite_guard._in_real_dir("/r/state/agentrykit/p/train-wt"))
+            self.assertFalse(suite_guard._in_real_dir("/r/state/agentrykit/p/train-wt/.pytest_cache/x"))
+            for p in ("/r/state/agentrykit/p/board/T-1.md", "/r/state/agentrykit/p/train-wt-1/x"):
+                self.assertTrue(suite_guard._in_real_dir(p), p)
+
+
 if __name__ == "__main__":
     unittest.main()

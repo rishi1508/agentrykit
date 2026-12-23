@@ -555,6 +555,9 @@ def _weekly_stop_note(usage, home: dict, now: _dt.datetime) -> list[str]:
         told = json.loads(f.read_text()).get("resets_at")
     except (OSError, ValueError, AttributeError):
         told = None
+    if w is None and told and any(x.name in CAP.WEEKLY_NAMES and x.used_pct < CAP.weekly_stop(home) - 5
+                                  for x in (usage.windows if usage else ())):
+        f.unlink(missing_ok=True)            # the week was reset early, same reset time: say it again next time
     if w is None or told == (w.resets_at or "?"):
         return []
     H.say((f"Weekly usage is at {w.used_pct:.0f}% (weekly_cap is off, stop at {CAP.weekly_stop(home):g}%): no new "

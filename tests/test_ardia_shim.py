@@ -68,6 +68,44 @@ echo "args: $*"; cat
         self.assertEqual((r.returncode, r.stderr), (1, "outcome_unknown: ECONNRESET\n"))
         self.assertEqual(self.count.read_text().strip(), "1")
 
+    def open_pipe(self, *args, first=""):
+        """Run the shim with a stdin that never ends; fails instead of hanging."""
+        env = {**os.environ, "PATH": L.with_shim(f"{self.real}{os.pathsep}/usr/bin:/bin", self.shim),
+               "AK_ARDIA_RETRY_SLEEP": "0"}
+        p = subprocess.Popen([str(self.shim / "ardia"), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
+        try:
+            p.stdin.write(first)
+            p.stdin.flush()
+            code = p.wait(timeout=20)
+            return code, p.stdout.read(), p.stderr.read()
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            self.fail("the shim waits for the end of an open stdin")
+        finally:
+            for f in (p.stdin, p.stdout, p.stderr):
+                f.close()
+
+    def test_an_open_stdin_does_not_hang_a_command_that_ignores_it(self):
+        """Every ardia command hung when its caller left a pipe open."""
+        self.fake(1)
+        f = self.real / "ardia"
+        f.write_text(f.read_text().replace("; cat\n", "\n"))
+        self.assertEqual(self.open_pipe("browse", "tab", "list"), (0, "args: browse tab list\n", ""))
+        self.assertEqual(self.count.read_text().strip(), "2")
+
+    def test_a_retry_gets_what_the_refused_try_had_read_already(self):
+        self.fake(1)
+        f = self.real / "ardia"
+        f.write_text(f.read_text().replace("#!/bin/sh\n", "#!/bin/sh\nread line\n").replace("; cat\n", " $line\n"))
+        self.assertEqual(self.open_pipe("apply", first="[1]\n"), (0, "args: apply [1]\n", ""))
+
+    def test_a_large_script_arrives_whole(self):
+        self.fake(1)
+        big = "x" * 3_000_000
+        self.assertEqual(self.run_shim("browse", "script", stdin=big).stdout, "args: browse script\n" + big)
+
     def test_two_kits_on_path_reach_the_real_ardia(self):
         """Two projects' shims on one PATH called each other in an endless chain."""
         self.fake(0)

@@ -267,7 +267,7 @@ def _group_pids(pgid: int) -> dict[int, int]:
 def _interrupt_group(p: subprocess.Popen, grace: float | None = None) -> None:
     """SIGINT before the kill, so a test runner says what it was running and prints its summary: first the
     group's leaves (pytest itself, or its xdist workers, whose controller then names the test each one ran), then
-    the whole group a moment later; `grace` seconds (INTERRUPT_GRACE) in all. The caller kills what is left."""
+    the whole group if it still runs at half time; `grace` seconds (INTERRUPT_GRACE) in all. The caller kills what is left."""
     grace = INTERRUPT_GRACE if grace is None else grace
     pgid = p.pid
     if pgid == os.getpgid(0):
@@ -279,7 +279,7 @@ def _interrupt_group(p: subprocess.Popen, grace: float | None = None) -> None:
             os.kill(pid, signal.SIGINT)
     if members:
         with contextlib.suppress(subprocess.TimeoutExpired):
-            p.wait(timeout=min(3.0, grace))
+            p.wait(timeout=grace / 2)   # 3 s cut the report short on a busy machine
     if p.poll() is None:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(pgid, signal.SIGINT)

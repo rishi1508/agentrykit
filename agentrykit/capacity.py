@@ -274,7 +274,9 @@ def _burn(used: float, reset_at: float | None, read_at: float, hours: float) -> 
 
 def login_usage(cfg: dict, now: _dt.datetime) -> Usage | None:
     """The Status tab's own /usage readings, for the login new chats run on: its 5-hour and weekly windows, each with its reset and average
-    pace. `readings` holds the rows it came from. None = nothing read yet."""
+    pace. `readings` holds the rows it came from. None = nothing read yet.
+    A login read long ago never stands in for one read just now, and a window that has reset since an old reading is
+    unknown (None, left out of `windows`), not 0 (a login last read two days before showed and paced as 0 %)."""
     try:
         from agentrykit import logins
         rows = [a for a in logins.get().usage(cfg, now.timestamp())["rows"] if a["known"]]
@@ -282,11 +284,14 @@ def login_usage(cfg: dict, now: _dt.datetime) -> Usage | None:
         return None
     if not rows:
         return None
-    a = logins.get().new_chat_row(rows)
+    a = logins.get().new_chat_row([r for r in rows if not r["stale"]] or rows)
     iso = lambda t: _dt.datetime.fromtimestamp(t).astimezone().isoformat() if t else ""   # noqa: E731
 
-    def win(r: dict, k: str) -> tuple[float, str, float]:
+    def win(r: dict, k: str) -> tuple[float | None, str, float]:
         read_at = now.timestamp() - 60 * (r["age_min"] or 0)
+        end = r[f"{k}_reset_at"]
+        if r["stale"] and (not end or end - read_at > LOGIN_WINDOW_H[k] * 3600 + 60):   # that window is over
+            return None, iso(end), 0.0
         return r[k], iso(r[f"{k}_reset_at"]), _burn(r[k], r[f"{k}_reset_at"], read_at, LOGIN_WINDOW_H[k])
 
     readings = []
@@ -295,5 +300,5 @@ def login_usage(cfg: dict, now: _dt.datetime) -> Usage | None:
         readings.append({"dir": r["dir"], "five_hour_pct": f, "five_hour_resets_at": fr, "five_hour_burn_pct_per_h": fb,
                       "week_pct": w, "week_resets_at": wr, "week_burn_pct_per_h": wb, "read_min_ago": r["age_min"],
                       "room": r["room"], "stale": r["stale"]})   # older than usage.stale_min
-    return Usage((Window("five_hour", *win(a, "five")), Window("week", *win(a, "week"))),
-                 f"status tab ({a['dir']})", tuple(readings))
+    ws = tuple(Window(n, *w) for n, w in (("five_hour", win(a, "five")), ("week", win(a, "week"))) if w[0] is not None)
+    return Usage(ws, f"status tab ({a['dir']})", tuple(readings)) if ws else None

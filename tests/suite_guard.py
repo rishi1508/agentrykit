@@ -52,6 +52,7 @@ def _real_dirs() -> tuple[str, ...]:
 
 REAL_SOCKETS = {_tmux_socket({}), _tmux_socket(os.environ), _tmux_socket({**os.environ, "TMUX": ""})}
 REAL_DIRS = _real_dirs()
+CHECKOUT = os.path.realpath(Path(__file__).parent.parent)     # may lie in the state folder: a merge train's train-wt
 
 
 # ------------------------------------------------------------------ layer 1: a safe environment for the process
@@ -100,6 +101,8 @@ def _in_real_dir(path) -> bool:
         return False                                            # an open file descriptor
     p = os.path.abspath(os.fsdecode(path))
     p = os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
+    if p == CHECKOUT or p.startswith(CHECKOUT + "/"):
+        return False
     return any(p == d or p.startswith(d + "/") for d in REAL_DIRS)
 
 

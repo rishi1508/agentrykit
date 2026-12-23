@@ -12,6 +12,7 @@ from agentrykit import guard as G
 from agentrykit import logins
 from agentrykit import statusfeed as F
 from agentrykit import statustab as S
+from agentrykit import usagewatch as UW
 
 PAYLOAD = {"rate_limits": {"five_hour": {"used_percentage": 57, "resets_at": 1797862200},
                            "seven_day": {"used_percentage": 18, "resets_at": 1798358400}}}
@@ -57,6 +58,63 @@ class StatusFeedTest(unittest.TestCase):
         self.assertEqual(S.read_cache(self.cache)[str(self.acct)]["five"], 3)    # a new window: lower is right
         S.store(str(self.acct), {"five": 5, "five_reset": reset + 5 * 3600}, path=self.cache, now=reset + 120)
         self.assertEqual(S.read_cache(self.cache)[str(self.acct)]["five"], 5)    # higher always lands
+
+    def week(self, pct, t, page=False, reset=1798358400.0):
+        """Store one reading of the week at NOW + t; returns the row."""
+        S.store(str(self.acct), {"five": 1, "week": pct, "week_reset": reset, **({} if page else {"source": "status line"})},
+                path=self.cache, now=1797860000.0 + t)
+        return S.read_cache(self.cache)[str(self.acct)]
+
+    def test_an_early_weekly_reset_with_the_same_reset_time_is_taken_on_the_page_s_word(self):
+        """Claude can reset a week early (98 -> 0) and keep its reset time; the cache then stayed at 98."""
+        self.week(98, 0)
+        self.assertEqual(self.week(0, 30)["week"], 98)
+        row = self.week(0, 60)                                           # the same source again proves nothing
+        self.assertEqual((row["week"], row["doubt"]["week"]), (98, 0))
+        self.assertTrue(UW.due(row, 1797860000.0 + 61))                  # so the page is read at once
+        self.week(98, 65)                                                # an idle chat in between changes nothing
+        row = self.week(0, 80, page=True)
+        self.assertEqual(row["week"], 0)
+        self.assertNotIn("doubt", row)
+        self.assertEqual(self.week(98, 90)["week"], 0)                   # the idle chat's old week does not come back
+        row = self.week(1, 110, page=True)
+        self.assertEqual(row["week"], 1)
+        self.assertNotIn("doubt", row)
+        for t, pct in enumerate((3, 7, 12, 16)):                         # and the new week grows as usual
+            self.assertEqual(self.week(pct, 200 + t)["week"], pct)
+
+    def test_a_wrong_fall_ends_with_the_page_and_the_page_is_not_asked_all_the_time(self):
+        self.week(96, 0)
+        self.week(0, 30)
+        row = self.week(96, 60, page=True)
+        self.assertEqual(row["week"], 96)
+        self.assertNotIn("doubt", row)
+        row = self.week(0, 90)
+        self.assertEqual(row["week"], 96)
+        self.assertFalse(UW.due(row, 1797860000.0 + 91))
+        self.assertTrue(UW.due(row, 1797860000.0 + 60 + 15 * 60))
+
+    def test_a_little_lower_is_an_older_reading_and_needs_no_second_one(self):
+        self.week(96, 0)
+        row = self.week(95, 30)
+        self.assertEqual(row["week"], 96)
+        self.assertNotIn("doubt", row)
+
+    def test_without_the_page_a_fall_is_believed_after_two_hours(self):
+        self.week(96, 0)
+        for t, want in ((60, 96), (5000, 96), (7261, 2)):
+            self.assertEqual(self.week(2, t)["week"], want, t)
+
+    def test_a_week_past_its_reset_falls_at_once(self):
+        S.store(str(self.acct), {"week": 96, "week_reset": 1000.0}, path=self.cache, now=500.0)
+        S.store(str(self.acct), {"week": 0, "week_reset": 9000.0}, path=self.cache, now=1001.0)
+        self.assertEqual(S.read_cache(self.cache)[str(self.acct)]["week"], 0)
+
+    def test_a_reading_without_the_week_keeps_the_known_one(self):
+        S.store(str(self.acct), {"five": 5, "week": 96, "week_reset": 9000.0}, path=self.cache, now=500.0)
+        F.feed({"rate_limits": {"five_hour": {"used_percentage": 6}}}, now=600.0, path=self.cache)
+        row = S.read_cache(self.cache)[str(self.acct)]
+        self.assertEqual((row["five"], row["week"]), (6, 96))
 
     def test_at_most_every_30_s_unless_it_changed(self):
         self.assertTrue(F.feed(PAYLOAD, now=100.0, path=self.cache))

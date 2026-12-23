@@ -206,3 +206,6 @@ class WeeklyStopNoteTest(unittest.TestCase):
             self.assertTrue(HT._weekly_stop_note(nxt, off, NOW))
             self.assertEqual(HT._weekly_stop_note(CAP.Usage((CAP.Window("7d", 50.0),)), off, NOW), [])
             self.assertEqual(say.call_count, 2)
+            back = CAP.Usage((CAP.Window("week", 0.0, "2026-12-28T07:30:00+05:30"),))   # reset early, same reset time
+            self.assertEqual(HT._weekly_stop_note(back, off, NOW), [])
+            self.assertTrue(HT._weekly_stop_note(nxt, off, NOW))

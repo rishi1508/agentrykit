@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,7 +21,7 @@ def test_ok():
     pass
 
 def test_hang():
-    time.sleep(120)
+    open("hanging", "w").close(); time.sleep(600)
 
 def test_after():
     pass
@@ -31,14 +32,22 @@ class InterruptNamesTheHungTest(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
         (self.d / "test_h.py").write_text(HANG)
-        p = mock.patch.object(merge, "INTERRUPT_GRACE", 15.0)
-        p.start()
-        self.addCleanup(p.stop)
+        t0 = time.monotonic()
+
+        def clock() -> float:
+            """Stands still until test_hang runs (5 min at most): a busy machine is slow to get there."""
+            now = time.monotonic()
+            return now if (self.d / "hanging").exists() or now - t0 > 300 else t0 - 60
+
+        for p in (mock.patch.object(merge, "INTERRUPT_GRACE", 60.0),
+                  mock.patch.object(merge, "time", mock.Mock(wraps=time, monotonic=clock))):
+            p.start()
+            self.addCleanup(p.stop)
 
     def run_gate(self, args: str) -> tuple[int, str, str]:
         log = self.d / "gate.log"
         rc, tail = merge.run_cmd(f"{sys.executable} -m pytest -p no:cacheprovider {args} test_h.py", self.d,
-                                 0.12, log)
+                                 0.02, log)
         return rc, tail, log.read_text()
 
     def test_plain_pytest_names_where_it_hung_and_keeps_its_summary(self):
@@ -47,8 +56,8 @@ class InterruptNamesTheHungTest(unittest.TestCase):
         self.assertIn("KeyboardInterrupt", text)
         self.assertIn("1 passed", text)                                  # pytest's summary was saved
         self.assertRegex(text, r"\[ak\] running at the stop: \S*test_h\.py:7")
-        self.assertTrue(text.rstrip().endswith("[ak] timed out after 0.12 min"))
-        msg = merge.timeout_message(0.12, self.d / "gate.log")
+        self.assertTrue(text.rstrip().endswith("[ak] timed out after 0.02 min"))
+        msg = merge.timeout_message(0.02, self.d / "gate.log")
         self.assertIn("running at the stop:", msg)
         self.assertIn("test_h.py:7", msg)
         self.assertIn("no test failure seen", msg)
@@ -58,7 +67,7 @@ class InterruptNamesTheHungTest(unittest.TestCase):
         rc, tail, text = self.run_gate("-q -n 2")
         self.assertTrue(merge.timed_out(rc, tail), text[-2000:])
         self.assertIn("[ak] running at the stop: test_h.py::test_hang", text)
-        msg = merge.timeout_message(0.12, self.d / "gate.log")
+        msg = merge.timeout_message(0.02, self.d / "gate.log")
         self.assertIn("test_h.py::test_hang", msg)
         self.assertIn("no test failure seen", msg)                     # "FAILED ... crashed" came after the stop
 

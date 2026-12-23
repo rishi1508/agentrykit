@@ -82,6 +82,19 @@ class TickTest(unittest.TestCase):
         self.assertFalse(UW.due(row, row["tried"] + 14 * M))
         self.assertTrue(UW.due(row, row["tried"] + 15 * M))
 
+    def test_a_doubted_week_is_read_with_one_call_else_from_the_screen(self):
+        from agentrykit import statustab as S
+        text = ("Current session: 3% used · 9m of 5h · resets Dec 23, 11:10pm (Asia/Kolkata)\n"
+                "Current week (all models): 0% used · day 4 of 7 · resets Dec 27, 1:30pm (Asia/Kolkata)\n"
+                "Current week (Fable): 7% used · resets Dec 27, 1:30pm (Asia/Kolkata)\n")
+        run = lambda out: lambda *a, **k: mock.Mock(stdout=out)   # noqa: E731
+        want = {"five": 3, "five_reset": "Dec 23, 11:10pm", "week": 0, "week_reset": "Dec 27, 1:30pm"}
+        self.assertEqual(S.ask("/x", Path("/"), run(text)), want)
+        self.assertIn("error", S.ask("/x", Path("/"), run("I can't do that")))
+        for asked, got in ((want, want), ({"error": "no"}, {"week": 9})):
+            with mock.patch.object(S, "ask", return_value=asked), mock.patch.object(UW, "_reader", return_value={"week": 9}):
+                self.assertEqual(UW._second_reader("/x", Path("/")), got)
+
     def test_off_reads_nothing(self):
         off = cfg(claude={"config_dir": A}, usage={"read_every_min": 0})
         fake = Fake()

@@ -80,6 +80,25 @@ def parse_usage(screen: str) -> dict | None:
     return out if ("five" in out or "week" in out) else None
 
 
+_PLAIN = re.compile(r"^Current (session|week \(all models\)): (\d+)% used(?:.*?\bresets ([^(\n]+))?", re.M)
+
+
+def ask(account: str, cwd: Path, run=subprocess.run) -> dict:
+    """The /usage page as text, in one call (`claude -p /usage`; no model answers it). {"error"} when it gives no week."""
+    try:
+        text = run([*_claude_argv(account), "-p", "/usage", "--no-session-persistence"], cwd=cwd, stdin=subprocess.DEVNULL,
+                   capture_output=True, text=True, timeout=120).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"error": str(e)[:120]}
+    out: dict = {}
+    for name, pct, back in _PLAIN.findall(text):
+        k = "five" if name == "session" else "week"
+        out[k] = int(pct)
+        if back:
+            out[f"{k}_reset"] = back.strip()
+    return out if "week" in out else {"error": "claude -p /usage gave no week"}
+
+
 def default_account() -> str:
     return os.environ.get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
 
@@ -177,7 +196,7 @@ def _window_max(old: dict, new: dict, t: float) -> dict:
     idle chat's status line, or a /usage probe) and the cached % stays: else the usage watch says 'busy' and
     'room again' a minute apart."""
     out = dict(new)
-    for k in ("five", "week"):
+    for k in ("five",):                      # the week: _week
         a, b = old.get(k), new.get(k)
         if not (isinstance(a, (int, float)) and isinstance(b, (int, float))) or b >= a:
             continue
@@ -186,6 +205,36 @@ def _window_max(old: dict, new: dict, t: float) -> dict:
         if ra is not None and rb is not None and ra > t and abs(ra - rb) < SAME_WINDOW_SEC:
             out[k] = a
     return out
+
+
+JUMP, DOUBT_SEC = 5, 7200
+
+
+def _week(old: dict, new: dict, t: float) -> dict:
+    """The week's part of `new`, checked against the cached one while that window still runs. A small fall is an
+    older reading: the cached % stays. A fall of more than JUMP points (Claude can reset a week early and keep its
+    reset time), or after one a jump back up (an idle chat still showing the old week), needs a second reading: until
+    then the cached % stays and `doubt` holds the new one. The /usage page, or the other source, agreeing settles it
+    (usagewatch reads the page for it at once); so do DOUBT_SEC in which the page never answered."""
+    a, b, page = old.get("week"), new.get("week"), not new.get("source")
+    end = reset_at(old.get("week_reset"), float(old.get("at") or t))
+    num = lambda v: isinstance(v, (int, float))   # noqa: E731
+    if not num(a) or end is None or end <= t:
+        return new
+    keep = {**new, **{k: old[k] for k in ("week", "week_reset", "doubt", "fell") if k in old}}
+    if not num(b):
+        return keep
+    took = {"week_reset": old["week_reset"], **new, **({"fell": True} if b < a or old.get("fell") else {})}
+    if not (b < a - JUMP or old.get("fell") and b > a + JUMP):      # no jump: the page's word ends a doubt
+        if b >= a:
+            keep.update({k: new[k] for k in ("week", "week_reset") if k in new})
+        if page:
+            keep.pop("doubt", None)
+        return keep
+    d = old.get("doubt")
+    if d and (abs(d["week"] - b) <= JUMP and (page or d["page"]) or t - d["at"] >= DOUBT_SEC):
+        return took
+    return {**keep, "doubt": d if d and abs(d["week"] - b) <= JUMP else {"week": b, "page": page, "at": t}}
 
 
 def store(account: str, reading: dict, path: Path | None = None, now: float | None = None) -> None:
@@ -202,7 +251,12 @@ def store(account: str, reading: dict, path: Path | None = None, now: float | No
                 row.pop(k, None)
             row.update({k: reading[k] for k in ("error", "kind", "hold_until") if reading.get(k) is not None}, tried=t)
         else:
-            row = {**_window_max(row, reading, t), "at": t, "tried": t}
+            asked = row.get("asked")
+            row = {**_week(row, _window_max(row, reading, t), t), "at": t, "tried": t}
+            if asked:
+                row["asked"] = asked
+        if not reading.get("source"):
+            row["asked"] = t                  # the /usage page was asked
         d[account] = row
         tmp = path.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps(d, indent=1))
