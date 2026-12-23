@@ -319,7 +319,7 @@ class OneLogin:
         mine = self.configured(tree)
         if not mine:
             return [("fail", "claude login", "none is chosen: no chat can start (the kit never picks one by itself)",
-                     "ak setup, or: ak profile set claude.config_dir ~/.claude")]
+                     "ak setup, or: ak config set claude.config_dir ~/.claude")]
         if not os.path.isdir(mine[0]):
             return [("fail", "claude login", f"{mine[0]} does not exist",
                      f"CLAUDE_CONFIG_DIR={mine[0]} claude   (sign in once), or change claude.config_dir")]

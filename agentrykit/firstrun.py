@@ -5,6 +5,7 @@ it asks only what is not answered yet and changes nothing else. `--check` asks a
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -110,6 +111,30 @@ def choose_login(ask: bool) -> str:
     return d
 
 
+def fill_projects() -> list[str]:
+    """`ak init` copies the login into the project once, so a project set up before the sign-in has none and no chat
+    of it can start: give it the profile's. One that names a login keeps it. Returns the projects' names."""
+    from . import account as A
+    from . import config as C
+    from . import logins
+    from . import profile as P
+    from . import registry as R
+    prof, where, done = P.load(), {}, []
+    logins.get().store_login(where, "")                  # which keys hold a login
+    for p in R.load():
+        try:
+            if p.missing or A.configured(C.load(p.root).data):
+                continue
+            for sec, body in where.items():
+                for k in body:
+                    v = prof[sec][k]
+                    C.set_key(p.root, f"{sec}.{k}", v if isinstance(v, str) else json.dumps(v))
+            done.append(p.name)
+        except (OSError, KeyError, C.ConfigError) as e:
+            print(f"ak setup: {p.name}: {e}", file=sys.stderr)
+    return done
+
+
 def _cmd(a) -> int:
     from . import account as A
     from . import config as C
@@ -150,6 +175,8 @@ def _cmd(a) -> int:
         dirs = A.configured(P.load())
         if dirs:
             print(f"\nThe chats run on: {', '.join(dirs)}")
+            for name in fill_projects():
+                print(f"  {name} was set up before you signed in: it now uses this login too")
         elif not bad:
             bad.append("a Claude login for the chats (docs/ADDONS.md)")
         print(f"\nYou are {H.owner_name()}; your assistant is {H.assistant_name()}.")

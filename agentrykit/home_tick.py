@@ -348,6 +348,24 @@ def _deliver_home(dry_run: bool = False) -> list[str]:
     return [f"Home: typed {n} waiting message(s) into the main chat"] if n else []
 
 
+def _tell_senders(msgs: list[dict], mins: int) -> None:
+    """The projects whose messages to Home are stuck hear it once, in their running top chats: "queued" was the
+    last they knew, and they may have another way to reach Home. A stopped chat is not started for this."""
+    from agentrykit import board as B
+    from agentrykit import projects as PJ
+    from agentrykit import roles as RO
+    for by in sorted({str(m.get("by", "")) for m in msgs}):
+        n = sum(m.get("by") == by for m in msgs)
+        try:
+            cfg = B.kit_config(PJ._project(by).root)
+            top = RO.top_role(cfg)
+            if PJ._live_targets(cfg, top, top):
+                PJ.say(by, None, f"{n} message(s) from you to Home have waited {mins} min: its input line is not free. "
+                                 f"They stay queued and are retried; do not send them again.")
+        except Exception:  # noqa: BLE001 - not a project (a bridge, the kit itself) or not reachable: the alarm stands
+            continue
+
+
 def _home_stall_alarm(now: _dt.datetime) -> str:
     """Home can sit for hours on its own question dialog, every queued message refused as "an unsent
     draft", and nobody knows. So when the oldest message waiting for Home's main chat has waited `[home]
@@ -383,6 +401,8 @@ def _home_stall_alarm(now: _dt.datetime) -> str:
     n = int(prev.get("count", 0)) + 1 if again else 1
     util.atomic_write(f, json.dumps({"at": since, "alarmed": _iso(now), "count": n}) + "\n")
     mins = int(waited // 60)
+    if not again:
+        _tell_senders(msgs, mins)
     name = H.assistant_name() or "Home"
     seen = ""
     try:            # a dialog on the chat (AskUserQuestion, a permission) is why keys are refused: name it
@@ -706,6 +726,18 @@ def running_pid() -> int | None:
         os.close(fd)
 
 
+def _new_code(started: str, said: dict) -> bool:
+    """The kit's or the add-on's code is not what this process runs, and the new code imports: the watchers'
+    own check. A kit that is no clone of its own (`started` empty) moves only with its add-on."""
+    from agentrykit import logins
+    from agentrykit import watcher as W
+    try:
+        return W.restart_due(started, None, said) if started else logins.changed()
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"ak home tick: the check for new code failed: {e}", file=sys.stderr)
+        return False
+
+
 def run(interval: float | None = None, *, max_ticks: int | None = None) -> int:
     """tick, sleep, repeat. A second copy exits at once (flock on _home/pid)."""
     fd = os.open(_pid_file(), os.O_RDWR | os.O_CREAT, 0o644)
@@ -715,7 +747,8 @@ def run(interval: float | None = None, *, max_ticks: int | None = None) -> int:
         os.close(fd)
         print("ak home tick: already running on this machine")
         return 0
-    from agentrykit import logins
+    from agentrykit import watcher as W
+    started, said = W.kit_head(), {}      # the kit commit this ticker runs
     again = False
     stop = {"now": False}
     old = signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
@@ -731,7 +764,7 @@ def run(interval: float | None = None, *, max_ticks: int | None = None) -> int:
             n += 1
             if max_ticks is not None and n >= max_ticks:
                 break
-            if logins.changed():          # another add-on, or its new code: start again on it (same pid)
+            if _new_code(started, said):  # a merge, another add-on or its new code: start again on it (same pid)
                 again = True
                 break
             try:

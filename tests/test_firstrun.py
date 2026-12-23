@@ -50,6 +50,30 @@ class Setup(unittest.TestCase):
         self.assertEqual([n for n, on, _ in F.addons() if on], [])
         self.assertEqual(logins.get().resolve(P.load(), "", {}), str(Path.home() / ".claude"))    # a chat can start
 
+    def test_a_project_set_up_before_the_sign_in_gets_the_login(self):
+        """`ak init` first, then the sign-in: setup said Ready, and no chat of that project could start."""
+        from agentrykit import account as A, config as C, util
+        login = lambda name: A.configured(C.load(self.dir / name).data)
+        own = {}
+        logins.get().store_login(own, "/elsewhere")
+        [(sec, body)] = own.items()
+        [(key, value)] = body.items()
+        for name in ("early", "own", "gone"):
+            f = util.config_path(self.dir / name)
+            f.parent.mkdir(parents=True)
+            f.write_text(f'[project]\nname = "{name}"\n[lead]\nmode = "none"\n[roles.developer]\nkind = "team"\n'
+                         + (f"[{sec}]\n{key} = {json.dumps(value)}\n" if name == "own" else ""))
+            R.ensure(self.dir / name)
+        util.config_path(self.dir / "gone").unlink()
+        self.ak("--yes", tools={**GOOD, "auth": '{"loggedIn": false}'})
+        self.assertEqual(login("early"), [])                                # not signed in yet
+        rc, out = self.ak("--yes")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("early was set up before you signed in", out)
+        self.assertEqual(login("early"), A.configured(P.load()))
+        self.assertEqual(login("own"), ["/elsewhere"])
+        self.assertNotIn("was set up before", self.ak("--yes")[1])          # once
+
     def test_no_keeps_the_login_out(self):
         with mock.patch.object(F, "one_login", lambda: "~/.claude"), mock.patch("builtins.input", lambda _: "n"):
             self.assertEqual(F.choose_login(True), "")

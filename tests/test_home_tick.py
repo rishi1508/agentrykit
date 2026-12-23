@@ -397,6 +397,24 @@ class HomeStallAlarmTest(Base):
         self.assertIn("DMed", HT._home_stall_alarm(at(36)))
         self.assertEqual(len(self.dms()), 2)
 
+    def test_the_senders_running_chats_hear_it_once(self):
+        """"queued" was the last a sender knew. A sender that is no project, or whose chat is stopped, is left."""
+        from agentrykit import board as B
+        from agentrykit import projects as PJ
+        self.queue(at(0), at(1))
+        proj = mock.Mock(root=self.d)
+        with mock.patch.object(PJ, "_project", return_value=proj), mock.patch.object(B, "kit_config", return_value={}), \
+                mock.patch.object(PJ, "_live_targets", return_value=["%5"]) as live, mock.patch.object(PJ, "say") as say:
+            HT._home_stall_alarm(at(16))
+            HT._home_stall_alarm(at(16 + 600))                          # a reminder: the owner only
+            self.assertEqual(say.call_count, 1)
+            self.assertEqual(say.call_args.args[0], "sam")
+            self.assertIn("2 message(s) from you to Home have waited 16 min", say.call_args.args[2])
+            live.return_value = []
+            self.queue(at(700))
+            HT._home_stall_alarm(at(720))
+            self.assertEqual(say.call_count, 1)                         # not started for this
+
     def test_draft_held_alarm_repeats_every_two_hours_with_what_waits(self):
         """A draft on the input line holds the queue; the owner is told again every 2 h, with the messages."""
         self.queue(at(0))

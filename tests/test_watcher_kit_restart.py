@@ -81,6 +81,39 @@ class TestKitRestart(unittest.TestCase):
         self.assertEqual(W.kit_head(), "")
         self.assertFalse(W.restart_due("", None, {}))
 
+    def _tick(self, land):
+        """The machine ticker's loop, 4 passes at most, `land` run in the first one. Returns (exec calls, passes)."""
+        from agentrykit import home_tick as HT
+        seen = []
+
+        def tick(*_a, **_kw):
+            seen.append(1)
+            if len(seen) == 1:
+                land()
+
+        with mock.patch.object(HT, "tick", tick), mock.patch.object(HT, "_idle"), \
+                mock.patch.object(HT, "_pid_file", return_value=self.r.base / "tick.pid"), \
+                mock.patch.object(HT.os, "execv") as ex, contextlib.redirect_stderr(io.StringIO()):
+            HT.run(interval=0.01, max_ticks=4)
+        return ex.call_args_list, len(seen)
+
+    def test_the_machine_ticker_restarts_on_a_moved_kit(self):
+        """Only the watchers did; the ticker typed into Home with the code of the evening before."""
+        calls, passes = self._tick(self._land)
+        self.assertEqual(passes, 1)
+        self.assertEqual([c.args[1][1:] for c in calls], [["-m", "agentrykit.home_tick"]])
+        self.assertEqual(self._tick(lambda: None), ([], 4))
+
+        def broken():
+            (self.kit / "agentrykit" / "watcher.py").write_text("raise SystemExit('broken')\n")
+            self._land()
+        with mock.patch.object(W, "_kit_path", lambda: str(self.kit)):
+            self.assertEqual(self._tick(broken), ([], 4), "it stays on the old code")
+
+    def test_the_machine_ticker_outlives_a_failed_check(self):
+        with mock.patch.object(W, "restart_due", side_effect=OSError("no")):
+            self.assertEqual(self._tick(self._land), ([], 4))
+
     def test_a_restart_execs_the_watcher_in_place(self):
         a = mock.Mock(watch_cmd="run", interval=None)
         with mock.patch.object(W, "repo_root", return_value=self.root), \

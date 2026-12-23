@@ -625,6 +625,29 @@ class TestDelivery(Base):
             self.assertIn("draft", W.type_message("%1", msg, pending=True))
         self.assertEqual(sent.st["submitted"], [])
 
+    def test_a_long_message_folded_only_in_part_is_sent(self):
+        """A 2,600-character message showed as "[Pasted text #154]" and the plain rest of it. It read as a
+        person's draft, was refused 1,154 times, and three more messages waited behind it."""
+        msg = "[webshop] " + " ".join(f"word{i}" for i in range(400))
+        half = lambda d: idle("[Pasted text #154]" + d[1500:] if d else "")
+        p, sent = self.tmux(half)
+        with p:
+            self.assertEqual(W.type_message("%1", msg), "")
+        self.assertEqual(sent.st["submitted"], [msg])
+        p, sent = self.tmux(half, lost=1)
+        with p:
+            sent.st["draft"] = msg                                      # pasted before, its Enter lost
+            self.assertEqual(W.type_message("%1", msg, pending=True), "")
+        self.assertEqual([k for k in sent if k[0] == "-l"], [])         # no second paste
+        self.assertEqual(sent.st["submitted"], [msg])
+        end = msg[1500:]
+        for draft in ("[Pasted text #1]" + end, msg[:50] + "[Pasted text #1]" + end, msg[:50] + "[Pasted text #1 +3 lines]",
+                      "[Pasted text #1]" + msg[700:900] + "[Pasted text #2]" + end, "\u2026word9[Pasted text #1]" + end):
+            self.assertTrue(W._part_folded(draft, msg), draft[:60])
+        for draft in ("[Pasted text #1]" + end + " and mine", "mine: [Pasted text #1]" + end, "[Pasted text #1] word399",
+                      "[Pasted text #1]mine[Pasted text #2]" + end, "[Pasted text #1]", end, "", None):
+            self.assertFalse(W._part_folded(draft, msg), str(draft)[:60])
+
     def test_an_outcome_that_may_leave_ours_on_the_line_is_marked(self):
         """"the input line changed ... left as it is" left our text in the box; it was
         queued without pending, and the ticker retyped it after the owner's Enter had sent the first copy.

@@ -618,7 +618,7 @@ def type_message(target: str, text: str, *, cfg: dict | None = None, owner_asked
         return ""                       # the owner pressed Enter on it by hand: never typed a second time
     # a long message is folded into one or more "[Pasted text #n]" chips, which never equal our text: when
     # this message was pasted before (pending), a line of nothing but chips is ours: Enter only, never a 2nd paste
-    held = pending and _chips(draft)
+    held = pending and (_chips(draft) or _part_folded(draft, line))
     why = send_problem(target, closing=closing, cfg=cfg, owner_asked=owner_asked, sleep=sleep,
                        ours=draft if held else line)
     if why:
@@ -658,8 +658,34 @@ def _same(draft: str | None, line: str) -> bool:
     return _flat(draft) == _flat(line)
 
 
+_CHIP = re.compile(r"\[Pasted text #\d+[^\]]*\]")
+CHIP_TEXT_MIN = 12          # so little text beside a chip could be a person's own
+
+
+def _part_folded(draft: str | None, line: str) -> bool:
+    """Claude Code may fold only a part of a long paste: "[Pasted text #154]rest of our text". Ours when the
+    text around the chips is `line` with holes: its start before the first chip, its end after the last one, and
+    whatever stands between two chips in that order. A scrolled box ("…" first) shows no start."""
+    if not draft or not line:
+        return False
+    scrolled = draft.startswith("\u2026")
+    parts = [_flat(p) for p in _CHIP.split(draft.lstrip("\u2026"))]
+    full = _flat(line)
+    if len(parts) < 2 or sum(map(len, parts)) < CHIP_TEXT_MIN or not full.endswith(parts[-1]):
+        return False
+    if not scrolled and not full.startswith(parts[0]):
+        return False
+    at, end = 0, len(full) - len(parts[-1])
+    for p in parts[:-1]:
+        i = full.find(p, at, end)
+        if i < 0:
+            return False
+        at = i + len(p)
+    return True
+
+
 def _is_ours(draft: str | None, line: str) -> bool:
-    return _same(draft, line) or (draft is not None and bool(_PASTED.match(draft.strip())))
+    return _same(draft, line) or _chips(draft) or _part_folded(draft, line)
 
 
 def _type_line(target: str, line: str, *, cfg: dict | None = None, owner_asked: bool = False,
@@ -674,7 +700,7 @@ def _type_line(target: str, line: str, *, cfg: dict | None = None, owner_asked: 
                          capture_output=True, text=True).stdout.strip() or target
     quiet = _owner_quiet_s(cfg)
     draft = read_screen(_capture(target))["draft"]
-    pre, left = draft, _same(draft, line) or (held and _chips(draft))   # held: our earlier paste, as chips
+    pre, left = draft, _same(draft, line) or (held and _is_ours(draft, line))   # held: our earlier paste, folded
     if left and not owner_asked and owner_active(pid, quiet):
         return LEFT                                # never taken back: a later try presses its Enter
     if not left:
@@ -695,7 +721,7 @@ def _type_line(target: str, line: str, *, cfg: dict | None = None, owner_asked: 
         subprocess.run(["tmux", "-u", "send-keys", "-t", target, "Enter"], capture_output=True)
         sleep(_pause("AGENTRYKIT_SEND_CHECK", 1.5))
         draft = read_screen(_capture(target))["draft"]
-        if not draft or (not _chips(draft) and (not tail or tail not in _flat(draft) or not _is_ours(draft, line))):
+        if not draft or not _is_ours(draft, line):
             return ""                              # sent (or someone typed after it: their text is not ours to submit)
                                                    # chips still there = our paste, its Enter not taken yet
         if not owner_asked and owner_active(pid, quiet):

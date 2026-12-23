@@ -13,7 +13,7 @@ class NoAccount(Exception):
     pass
 
 
-HOW = "name the Claude config dir your agents may use: `ak setup`, or `ak profile set claude.config_dir ~/.claude`"
+HOW = "name the Claude config dir your agents may use: `ak setup`, or in the project `ak config set claude.config_dir ~/.claude`"
 
 
 def norm(d: str) -> str:
