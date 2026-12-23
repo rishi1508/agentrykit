@@ -1,6 +1,7 @@
 """Gates took a median 49 min because a project's own gate script reniced itself to 19
 (+ ionice -c 3), overriding limits.gate_nice = 0. `ak doctor` and `ak slot status` now warn when a process of a
 running gate runs above limits.gate_nice, naming it (the topmost reniced one, not each of its children)."""
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -51,6 +52,30 @@ class GateNiceOverTest(unittest.TestCase):
         st = {"gate": {"slots": 1, "holders": [], "waiting": [], "excludes": [],
                        "nice_over": [{"pid": 502, "nice": 19, "limit": 0, "cmd": "bash ./coord/gate.sh"}]}}
         self.assertTrue(any(ln.startswith("  WARN gate process pid 502") for ln in S.status_lines(st)))
+
+
+class StatusTabScanTest(unittest.TestCase):
+    def test_the_status_tab_never_scans_processes(self):
+        """With a gate running, each project's gate lines cost a full /proc scan the tab never showed."""
+        from agentrykit import statustab as T
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(S, "holders", return_value=[{"pid": 500, "slot": 0, "held_sec": 60, "label": "T-1"}]), \
+                mock.patch.object(S, "_procs", return_value=tree()) as scan:
+            self.assertIn("    running: T-1 (1 min)", T.gate_lines(Path(d), CFG))
+            scan.assert_not_called()
+            self.assertEqual(S.status(Path(d), CFG)["gate"]["nice_over"][0]["pid"], 502)   # others still get it
+
+
+class ReadEventsKindTest(unittest.TestCase):
+    def test_kind_keeps_only_that_kind(self):
+        from agentrykit import _ccommon as C
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            C.log_event(root, "a", n=1)
+            C.log_event(root, "b", says="a")          # names the kind elsewhere in the line
+            C.log_event(root, "a", n=2)
+            self.assertEqual([e["n"] for e in C.read_events(root, kind="a")], [1, 2])
+            self.assertEqual(len(C.read_events(root)), 3)
 
 
 class DoctorGateNiceTest(unittest.TestCase):

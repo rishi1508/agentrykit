@@ -125,6 +125,27 @@ class TokensTest(unittest.TestCase):
         self.assertEqual(sorted(self.recs("24h")), ["m1", "m2", "m9", "s1"])
         self.assertNotIn(str(self.proj / "sb.jsonl"), tokens._FILES)   # dropped, not kept in memory
 
+    def test_only_the_period_asked_for_stays_in_memory(self):
+        """A chat of weeks, written to today: the ticker kept all its replies, 340 MB over a day's chats."""
+        from unittest import mock
+        write(self.proj / "sa.jsonl", [user("sa", "acme-app Developer · T-12", ts(900))]
+              + [asst("sa", f"o{i}", "claude-opus-5-5", ts(900 - i), o=1) for i in range(800)]
+              + [asst("sa", f"n{i}", "claude-opus-5-5", ts(9 - i), o=1) for i in range(5)])
+        kept = lambda: [e[2] for e in tokens._FILES[str(self.proj / "sa.jsonl")][3] if e[0] == "r"]   # noqa: E731
+        want = {k: v for k, v in self.recs().items() if v["ts"] >= ts(24)}      # everything read and kept
+        with mock.patch.object(tokens, "_FILES", {}), mock.patch.dict(tokens._KEEP, sec=0.0):
+            self.assertEqual(self.recs("24h"), want)
+            self.assertEqual(kept(), ["o0"] + [f"n{i}" for i in range(5)])
+            self.assertEqual(len([k for k in self.recs() if k[0] == "o"]), 800)     # a longer period: read again
+            self.assertEqual(self.recs("24h"), want)
+            self.assertEqual(len(kept()), 805)                      # and kept, so two callers never take turns reading
+        with mock.patch.object(tokens, "_FILES", {}), mock.patch.dict(tokens._KEEP, sec=0.0):
+            self.recs("24h")
+            now = time.time()
+            with mock.patch.object(tokens.time, "time", return_value=now + 20 * 3600):
+                tokens._events(self.proj / "sa.jsonl", False, now - 4 * 3600)
+            self.assertEqual(kept(), ["o0"])                        # a day later: today's old replies are let go
+
     def test_dedupe_and_costs(self):
         r = self.recs()
         self.assertEqual(sorted(r), ["b1", "m1", "m2", "m9", "s1"])

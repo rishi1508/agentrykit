@@ -12,6 +12,7 @@ import json
 import os
 import re
 import statistics
+import time
 from pathlib import Path
 
 from agentrykit._ccommon import cfg_get, git, load_config, now, parse_ts, read_events, repo_root
@@ -123,9 +124,12 @@ _open = open  # indirection so tests can count file reads
 
 # the home tick scans every transcript each budget refresh (5 min, per project). Transcripts are
 # append-only JSONL, so keep what each file yielded and read only the bytes added since the last scan.
-# path -> [inode, bytes parsed, file_attr or None, events, first bytes]
+# path -> [inode, bytes parsed, file_attr or None, events, first bytes, floor, sessions seen]
 # events = ("a", sid, attr) | ("r", sid, mid, ts, model, (in, out, cache_w, cache_r), parsed ts)
+# A long chat holds tens of thousands of replies and a caller asks for today's: a reply older than `floor` is not
+# kept, except each session's first (scan's first_ctx). The floor is the longest period this process asked for.
 _FILES: dict[str, list] = {}
+_KEEP = {"sec": 0.0}
 
 
 HEAD = 256
@@ -137,7 +141,7 @@ def _parse(f: Path, sub: bool, entry: list) -> None:
     with _open(f, "rb") as fh:
         head = fh.read(HEAD)
         if entry[1] and not head.startswith(entry[4]):
-            entry[1:] = [0, None, [], b""]
+            entry[1:] = [0, None, [], b"", entry[5], set()]
         if len(entry[4]) < HEAD:
             entry[4] = head
         fh.seek(entry[1])
@@ -175,7 +179,11 @@ def _event(f: Path, sub: bool, entry: list, raw: bytes) -> None:
         return
     mid = msg.get("id") or obj.get("uuid") or f"{f}:{off}"
     ts = obj.get("timestamp", "")
-    events.append(("r", sid, mid, ts, msg.get("model") or "", u, parse_ts(ts)))
+    t = parse_ts(ts)
+    if sid in entry[6] and t.timestamp() < entry[5]:
+        return
+    entry[6].add(sid)
+    events.append(("r", sid, mid, ts, msg.get("model") or "", u, t))
 
 
 def _events(f: Path, sub: bool, since_ts: float | None = None) -> list:
@@ -190,9 +198,17 @@ def _events(f: Path, sub: bool, since_ts: float | None = None) -> list:
     if since_ts is not None and st.st_mtime < since_ts:
         _FILES.pop(key, None)
         return []
+    need = float("-inf") if since_ts is None else since_ts
+    _KEEP["sec"] = max(_KEEP["sec"], time.time() - need)
+    floor = time.time() - _KEEP["sec"]
     entry = _FILES.get(key)
-    if entry is None or entry[0] != st.st_ino or st.st_size < entry[1]:
-        entry = _FILES[key] = [st.st_ino, 0, None, [], b""]
+    if entry is None or entry[0] != st.st_ino or st.st_size < entry[1] or entry[5] > need + 1:   # + 1: rounding
+        entry = _FILES[key] = [st.st_ino, 0, None, [], b"", floor, set()]
+    elif floor > entry[5] + 3600:                     # time went on: let go of what no caller asks for any more
+        first: set[str] = set()
+        entry[3] = [e for e in entry[3] if e[0] == "a" or e[1] not in first and not first.add(e[1])
+                    or e[6].timestamp() >= floor]
+        entry[5] = floor
     if st.st_size > entry[1]:
         try:
             _parse(f, sub, entry)

@@ -3,6 +3,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -40,6 +41,22 @@ class Loaded(unittest.TestCase):
         self.assertIsNone(K.loaded(t))
         self.assertIsNone(K.loaded(self.dir / "missing.jsonl"))
         self.assertEqual(K.loaded(self.write(delta(addedNames=["Monitor"]))), [])
+
+    def test_a_long_transcript_is_read_a_line_at_a_time_and_only_once(self):
+        t = self.write(delta(addedNames=["mcp__claude_ai_Slack__a"])
+                       + (json.dumps({"type": "user", "x": "y" * 1000}) + "\n") * 20000)
+        half = delta(addedNames=["mcp__claude_ai_Gmail__b"])
+        with t.open("a") as f:
+            f.write(half[:50])
+        tracemalloc.start()
+        try:
+            self.assertEqual(K.loaded(t), ["Slack"])
+            self.assertLess(tracemalloc.get_traced_memory()[1], 2_000_000)      # of 20 MB
+        finally:
+            tracemalloc.stop()
+        with t.open("a") as f:
+            f.write(half[50:])
+        self.assertEqual(K.loaded(t), ["Gmail", "Slack"])                       # the half line, once it is whole
 
     def write(self, text):
         t = self.dir / "x.jsonl"

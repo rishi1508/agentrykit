@@ -198,9 +198,11 @@ def _window_max(old: dict, new: dict, t: float) -> dict:
     out = dict(new)
     for k in ("five",):                      # the week: _week
         a, b = old.get(k), new.get(k)
+        ra = reset_at(old.get(k + "_reset"), float(old.get("at") or t))
+        if isinstance(a, (int, float)) and b is None and ra is not None and ra > t:     # not in this reading: no news
+            out.update({k: a, k + "_reset": old[k + "_reset"]})
         if not (isinstance(a, (int, float)) and isinstance(b, (int, float))) or b >= a:
             continue
-        ra = reset_at(old.get(k + "_reset"), float(old.get("at") or t))
         rb = reset_at(new.get(k + "_reset"), t)
         if ra is not None and rb is not None and ra > t and abs(ra - rb) < SAME_WINDOW_SEC:
             out[k] = a
@@ -215,21 +217,24 @@ def _week(old: dict, new: dict, t: float) -> dict:
     older reading: the cached % stays. A fall of more than JUMP points (Claude can reset a week early and keep its
     reset time), or after one a jump back up (an idle chat still showing the old week), needs a second reading: until
     then the cached % stays and `doubt` holds the new one. The /usage page, or the other source, agreeing settles it
-    (usagewatch reads the page for it at once); so do DOUBT_SEC in which the page never answered."""
+    (usagewatch reads the page for it at once); so do DOUBT_SEC in which the page never answered. A figure the page
+    has refuted (`refuted`) is not asked about again."""
     a, b, page = old.get("week"), new.get("week"), not new.get("source")
     end = reset_at(old.get("week_reset"), float(old.get("at") or t))
     num = lambda v: isinstance(v, (int, float))   # noqa: E731
     if not num(a) or end is None or end <= t:
         return new
-    keep = {**new, **{k: old[k] for k in ("week", "week_reset", "doubt", "fell") if k in old}}
+    keep = {**new, **{k: old[k] for k in ("week", "week_reset", "doubt", "fell", "refuted") if k in old}}
     if not num(b):
         return keep
     took = {"week_reset": old["week_reset"], **new, **({"fell": True} if b < a or old.get("fell") else {})}
     if not (b < a - JUMP or old.get("fell") and b > a + JUMP):      # no jump: the page's word ends a doubt
         if b >= a:
             keep.update({k: new[k] for k in ("week", "week_reset") if k in new})
-        if page:
-            keep.pop("doubt", None)
+        if page and (d := keep.pop("doubt", None)) and d["week"] > b:
+            keep["refuted"] = d["week"]
+        return keep
+    if not page and old.get("refuted") is not None and abs(old["refuted"] - b) <= JUMP:
         return keep
     d = old.get("doubt")
     if d and (abs(d["week"] - b) <= JUMP and (page or d["page"]) or t - d["at"] >= DOUBT_SEC):
@@ -634,7 +639,7 @@ def heads_up(projs, now: float) -> list[str]:
             from agentrykit import watcher
             if L.has_session(cfg) and watcher.running_pid(root) is None:
                 w.append(f"{name}: the watcher isn't running, so tickets won't start by themselves (ak up).")
-            ev = [e for e in read_events(root, since) if e.get("kind") == logins.get().event]
+            ev = read_events(root, since, logins.get().event)
         except Exception:  # noqa: BLE001
             ev = []
         if ev:
@@ -666,7 +671,7 @@ def machine_lines() -> list[str]:
 def gate_lines(root: Path, cfg: dict) -> list[str]:
     from agentrykit import slots
     try:
-        g = slots.status(root, cfg)["gate"]
+        g = slots.status(root, cfg, nice_over=False)["gate"]
     except Exception:  # noqa: BLE001
         return ["  gate queue unknown"]
     out = [f"  gate {len(g['holders'])}/{g['slots']} running, {len(g['waiting'])} waiting"]

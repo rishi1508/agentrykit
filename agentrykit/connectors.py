@@ -28,24 +28,25 @@ def loaded(transcript: Path) -> list[str] | None:
             if size < pos:   # rewritten or truncated: start over
                 pos, tools, seen = 0, set(), False
             fh.seek(pos)
-            chunk = fh.read(size - pos)
+            for raw in fh:                  # a line at a time: a long chat's transcript is hundreds of MB
+                if not raw.endswith(b"\n"):   # half-written: read next time
+                    break
+                pos += len(raw)
+                if b'"deferred_tools_delta"' not in raw:
+                    continue
+                try:
+                    att = json.loads(raw.decode("utf-8", errors="replace")).get("attachment") or {}
+                except ValueError:
+                    continue
+                if att.get("type") != "deferred_tools_delta":
+                    continue
+                seen = True
+                for k in ("addedNames", "readdedNames", "surfacedNames"):
+                    tools |= set(att.get(k) or [])
+                tools -= set(att.get("removedNames") or [])
     except OSError:
         return None
-    end = chunk.rfind(b"\n") + 1   # whole lines only; a half-written last line is read next time
-    for raw in chunk[:end].split(b"\n"):
-        if b'"deferred_tools_delta"' not in raw:
-            continue
-        try:
-            att = json.loads(raw.decode("utf-8", errors="replace")).get("attachment") or {}
-        except ValueError:
-            continue
-        if att.get("type") != "deferred_tools_delta":
-            continue
-        seen = True
-        for k in ("addedNames", "readdedNames", "surfacedNames"):
-            tools |= set(att.get(k) or [])
-        tools -= set(att.get("removedNames") or [])
-    _SCAN[key] = [pos + end, tools, seen]
+    _SCAN[key] = [pos, tools, seen]
     if not seen:
         return None
     by: dict[str, set[str]] = {}

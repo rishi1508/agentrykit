@@ -83,6 +83,31 @@ class StatusFeedTest(unittest.TestCase):
         for t, pct in enumerate((3, 7, 12, 16)):                         # and the new week grows as usual
             self.assertEqual(self.week(pct, 200 + t)["week"], pct)
 
+    def test_an_old_week_the_page_has_refuted_is_not_asked_about_again(self):
+        """After an early reset an idle chat goes on showing the old week for days."""
+        self.week(98, 0)
+        self.week(2, 30)
+        self.week(2, 40, page=True)
+        self.assertIn("doubt", self.week(98, 50))
+        row = self.week(3, 60, page=True)
+        self.assertEqual((row["week"], row["refuted"]), (3, 98))
+        row = self.week(98, 70)
+        self.assertEqual(row["week"], 3)
+        self.assertNotIn("doubt", row)
+        self.assertEqual(self.week(94, 80)["week"], 3)
+        self.assertIn("doubt", self.week(40, 90))                        # another figure is news
+        self.week(92, 100, page=True), self.week(92, 110, page=True)
+        self.assertEqual(self.week(97, 120)["week"], 97)                 # the real week gets there: taken
+
+    def test_a_reading_without_the_5_hour_window_keeps_the_cached_one_until_its_reset(self):
+        now = 1797860000.0
+        S.store(str(self.acct), {"five": 40, "five_reset": now + 600, "week": 7, "week_reset": 1798358400.0,
+                                  "source": "status line"}, path=self.cache, now=now)
+        for t, want in ((30, 40), (700, None)):
+            S.store(str(self.acct), {"week": 7, "week_reset": 1798358400.0, "source": "status line"}, path=self.cache,
+                    now=now + t)
+            self.assertEqual(S.read_cache(self.cache)[str(self.acct)].get("five"), want)
+
     def test_a_wrong_fall_ends_with_the_page_and_the_page_is_not_asked_all_the_time(self):
         self.week(96, 0)
         self.week(0, 30)

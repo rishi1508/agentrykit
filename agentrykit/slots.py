@@ -714,7 +714,8 @@ def machine_queue() -> dict:
                          "waited_sec": w["waited_sec"]} for w in st["waiting"]]}
 
 
-def status(root: Path, cfg: dict | None = None) -> dict:
+def status(root: Path, cfg: dict | None = None, nice_over: bool = True) -> dict:
+    """Every kind's slots. `nice_over=False` skips the gate's renice check, a full /proc scan."""
     cfg = cfg if cfg is not None else load_config(root)
     out = {}
     spare = spared(root)
@@ -739,7 +740,7 @@ def status(root: Path, cfg: dict | None = None) -> dict:
             waiting.append(d)
         out[kind] = {"slots": slot_count(cfg, kind), "holders": hs, "waiting": waiting,
                      "max_hold_min": round((max_hold_sec(cfg, kind) or 0) / 60), "excludes": sorted(exclusions(cfg, kind))}
-        if kind == "gate" and hs:
+        if nice_over and kind == "gate" and hs:
             out[kind]["nice_over"] = gate_nice_over(root, cfg)
     return out
 

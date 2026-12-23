@@ -185,15 +185,20 @@ def log_event(root: Path, kind: str, **fields) -> dict:
     return ev
 
 
-def read_events(root: Path, since: _dt.datetime | None = None) -> list[dict]:
+def read_events(root: Path, since: _dt.datetime | None = None, kind: str | None = None) -> list[dict]:
+    """The logged events, oldest first. With `kind`, only those; other lines are not even parsed."""
     f = state_dir(root) / "events.jsonl"
     out = []
     if not f.exists():
         return out
     for line in f.read_text().splitlines():
+        if kind and kind not in line:
+            continue
         try:
             ev = json.loads(line)
         except ValueError:
+            continue
+        if kind and ev.get("kind") != kind:
             continue
         if since and parse_ts(ev.get("ts", "")) < since:
             continue
