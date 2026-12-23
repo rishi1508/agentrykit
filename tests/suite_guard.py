@@ -55,6 +55,17 @@ REAL_DIRS = _real_dirs()
 
 
 # ------------------------------------------------------------------ layer 1: a safe environment for the process
+def _temp_dirs() -> None:
+    """macOS keeps temp files behind a link (/var -> /private/var), in a path too long for a tmux socket: use the
+    real /tmp there, as on Linux. And a background `git maintenance` may still write while a repo is removed."""
+    if sys.platform == "darwin":
+        os.environ["TMPDIR"] = tempfile.tempdir = os.path.realpath("/tmp")
+    tempfile.TemporaryDirectory.__init__.__defaults__ = (None, None, None, True)        # ignore_cleanup_errors
+
+
+_temp_dirs()
+
+
 def _safe_env() -> None:
     """Holds for what no per-test fixture covers: module level, setUpClass, a test run without the fixtures."""
     d, pid = tempfile.mkdtemp(prefix="akt-", dir="/tmp"), os.getpid()      # short: a socket path over 107 bytes fails

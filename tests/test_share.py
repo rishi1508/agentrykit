@@ -47,7 +47,7 @@ class Base(unittest.TestCase):
 
 class FileNameTest(Base):
     def test_project_dir_is_claudes_name_for_the_cwd(self):
-        self.assertEqual(S.project_dir("/home/u/my.app_x"), "-home-u-my-app-x")
+        self.assertEqual(S.project_dir("/srv/u/my.app_x"), "-srv-u-my-app-x")
 
 
 class OpenElsewhereTest(Base):

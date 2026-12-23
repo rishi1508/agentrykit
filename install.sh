@@ -17,4 +17,4 @@ for name in ak agentrykit; do
   echo "linked $target"
 done
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "add $BIN to your PATH";; esac
-echo "next: cd <your repo> && ak init"
+echo "next: ak setup (once), then: cd <your repo> && ak init"

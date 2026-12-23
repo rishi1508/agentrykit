@@ -219,6 +219,7 @@ class TmpClean(Base):
         keeps = [m for kind, m in out if kind == "tmp-keep"]
         self.assertEqual(keeps, [])                          # small folders are kept quietly, git ones too
 
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
     def test_the_checking_chats_own_folder_and_live_processes(self):
         mine, cwd, gone = self.mk("800"), self.mk("801"), self.mk("802")
         os.environ["AK_TEST_SCRATCH"] = mine + "/scratchpad"
@@ -283,6 +284,7 @@ class TmpClean(Base):
         finally:
             WD._tree = orig
 
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
     def test_memguard_runs_it_only_under_the_warning_line(self):
         os.environ.pop("AGENTRYKIT_STATE_DIR")
         self.cfg["watchdogs"]["tmp_clean"] = True
@@ -316,6 +318,7 @@ class Renderer(Base):
         self.assertFalse(WD.is_guarded_exe("/x/ms-playwright-ish/chrome", ["ms-playwright"]))
         self.assertFalse(WD.is_guarded_exe("/a/ms-playwright/c", ["ms-playwright"], only_under="/b"))
 
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "needs /proc")
     def test_dry_until_live_after_then_stops(self):
         p = self.spawn(self.d)
         try:

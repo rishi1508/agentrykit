@@ -121,7 +121,7 @@ class GateNiceTest(unittest.TestCase):
     def test_gate_runs_at_gate_nice(self):
         out = self.r.base / "nice.txt"
         log = self.r.base / "gate.log"
-        rc, _ = merge.run_cmd(f"nice > {out}", self.root, 1, log, nice=5)
+        rc, _ = merge.run_cmd(f"python3 -c 'import os; print(os.nice(0))' > {out}", self.root, 1, log, nice=5)
         self.assertEqual(rc, 0)
         self.assertEqual(int(out.read_text()), min(19, os.nice(0) + 5))
 

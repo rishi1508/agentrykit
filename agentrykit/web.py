@@ -50,6 +50,7 @@ import re
 import secrets
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -1065,11 +1066,19 @@ def lan_ip() -> str:
     return "" if ip.startswith("127.") or ip == "0.0.0.0" else ip
 
 
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        """Without http.server's reverse name lookup of the address: on a Mac it can take longer than the start may."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def make_server(port: int = 0, token: str | None = None, lan_host: str = "") -> ThreadingHTTPServer:
     """A server (not started) on 127.0.0.1; its handler carries the key (the same one across restarts until
     rotated), the real port and the LAN host the owner opted into (`lan_server` listens there)."""
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    srv.daemon_threads = True
+    srv = _Server(("127.0.0.1", port), Handler)
     handler = type("RunHandler", (Handler,), {"token": token or _secret("web.key"),
                                               "port": srv.server_address[1], "lan": lan_host})
     srv.RequestHandlerClass = handler
@@ -1079,9 +1088,7 @@ def make_server(port: int = 0, token: str | None = None, lan_host: str = "") -> 
 def lan_server(srv: ThreadingHTTPServer) -> ThreadingHTTPServer:
     """The same page on the LAN address only, same port (never 0.0.0.0)."""
     h = srv.RequestHandlerClass
-    lsrv = ThreadingHTTPServer((h.lan, h.port), h)
-    lsrv.daemon_threads = True
-    return lsrv
+    return _Server((h.lan, h.port), h)
 
 
 def serve(port: int | None = None, lan: bool = False) -> None:

@@ -3,6 +3,7 @@ its main chat resumed and the machine ticker."""
 import json
 import sys
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_registry import Base  # noqa: E402
@@ -82,7 +83,8 @@ class UnitTest(Base):
 
         class R:
             returncode, stderr = 0, ""
-        did = BT.install(self.d / "units", run=lambda a, **k: ran.append(a) or R())
+        with mock.patch.object(BT.sys, "platform", "linux"):
+            did = BT.install(self.d / "units", run=lambda a, **k: ran.append(a) or R())
         self.assertTrue((self.d / "units" / BT.UNIT).is_file())
         self.assertEqual(ran, [["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", BT.UNIT]])
         self.assertEqual(len(did), 3)

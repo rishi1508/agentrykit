@@ -83,7 +83,7 @@ class CtrlZGuardTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("tmux"), "needs tmux")
 class TopReviveTmuxTest(unittest.TestCase):
-    """A real cockpit on a private tmux server with a fake `claude` (the process is named claude-wait)."""
+    """A real cockpit on a private tmux server with a fake `claude` (the process is named claude-sleep)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -96,7 +96,7 @@ class TopReviveTmuxTest(unittest.TestCase):
         (self.root / "README").write_text("x\n")
         subprocess.run(g + ["add", "README"], check=True)
         subprocess.run(g + ["commit", "-qm", "init"], check=True)
-        shutil.copy(shutil.which("sleep"), self.bin / "claude-wait")
+        shutil.copy(shutil.which("sleep"), self.bin / "claude-sleep")
         fake = self.bin / "claude"
         # with state/suspend present the fake sits on Claude Code's own Ctrl+Z screen until it gets SIGCONT
         fake.write_text("#!/bin/sh\necho \"$@\" >> \"$AGENTRYKIT_STATE_DIR/argv.txt\"\n"
@@ -104,7 +104,7 @@ class TopReviveTmuxTest(unittest.TestCase):
                         "  trap 'echo cont >> \"$AGENTRYKIT_STATE_DIR/woke\"; rm -f \"$AGENTRYKIT_STATE_DIR/suspend\"' CONT\n"
                         "  printf '\\nClaude Code has been suspended. Run `fg` to bring Claude Code back.\\n'\n"
                         "  while [ -e \"$AGENTRYKIT_STATE_DIR/suspend\" ]; do sleep 60 & wait $!; done\nfi\n"
-                        "exec \"$(dirname \"$0\")/claude-wait\" 60\n")
+                        "exec \"$(dirname \"$0\")/claude-sleep\" 60\n")
         fake.chmod(0o755)
         account = base / "acc"   # every chat needs a login; the pane's `ak launch` reads it here
         account.mkdir()

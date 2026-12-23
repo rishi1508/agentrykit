@@ -22,7 +22,7 @@ from agentrykit import launch as L  # noqa: E402
 from agentrykit import logins  # noqa: E402
 
 # Like Claude Code: the open chat is recorded as $CLAUDE_CONFIG_DIR/sessions/<pid>.json {sessionId, pid}, and
-# the process stays named claude (claude-wait), so share.open_elsewhere sees it until it exits.
+# the process stays named claude (claude-sleep), so share.open_elsewhere sees it until it exits.
 FAKE = """#!/bin/sh
 echo "$@" >> "$AGENTRYKIT_STATE_DIR/argv.txt"
 sid=""; prev=""
@@ -32,7 +32,7 @@ for a in "$@"; do
 done
 mkdir -p "$CLAUDE_CONFIG_DIR/sessions"
 printf '{"sessionId": "%s", "pid": %s}' "$sid" "$$" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
-exec "$(dirname "$0")/claude-wait" 120
+exec "$(dirname "$0")/claude-sleep" 120
 """
 
 
@@ -112,7 +112,7 @@ class RestartChatTmuxTest(unittest.TestCase):
         first = self.start()
         sid = self.sid_of(first["pane_pid"])
         # the same chat also open in a process that is not the pane's: never stop that one
-        other = subprocess.Popen([str(self.bin / "claude-wait"), "120"])
+        other = subprocess.Popen([str(self.bin / "claude-sleep"), "120"])
         try:
             (self.account() / "sessions" / f"{first['pane_pid']}.json").unlink()
             (self.account() / "sessions" / f"{other.pid}.json").write_text(

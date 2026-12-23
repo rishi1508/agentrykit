@@ -349,7 +349,7 @@ class Nice(Base):
 
     def test_the_pre_gate_runs_at_test_nice(self):
         out = self.r.base / "nice.txt"
-        self.cfg["commands"]["pre_gate"] = f"nice > {out}"
+        self.cfg["commands"]["pre_gate"] = f"python3 -c 'import os; print(os.nice(0))' > {out}"
         w = self.wt("T-7")
         self.assertEqual(merge.merge_one(self.root, w, cfg=self.cfg).code, merge.OK)
         self.assertEqual(int(out.read_text()), min(19, os.nice(0) + 15))

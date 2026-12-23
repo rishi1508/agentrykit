@@ -33,6 +33,7 @@ class Locale(unittest.TestCase):
 
     def test_window_env_carries_it(self):
         with mock.patch.dict("os.environ", {"LANG": "en_IN", "LC_ALL": "", "LC_CTYPE": ""}), \
+                mock.patch.object(L.sys, "platform", "linux"), \
                 mock.patch.object(L, "ensure_shim", return_value=Path("/tmp/shim")):
             args = L.window_env(Path("/tmp/p"), Path("/tmp/s"))
         self.assertIn("LC_CTYPE=C.UTF-8", args)

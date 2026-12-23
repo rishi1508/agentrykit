@@ -252,7 +252,7 @@ _OUTCOME = re.compile(r"\b(?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b")
 def _group_pids(pgid: int) -> dict[int, int]:
     """pid -> parent pid of every live process in the process group `pgid` (empty when ps fails)."""
     try:
-        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid="], capture_output=True, text=True,
+        out = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="], capture_output=True, text=True,
                              timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return {}

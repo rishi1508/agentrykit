@@ -50,9 +50,9 @@ class RetireTrustsTheProcessNotTheFileTest(unittest.TestCase):
         (state / "oneshot").mkdir()
         (state / "oneshot" / "T-1.pid").write_text(str(pid))
         env = {"AGENTRYKIT_TICKET": "T-1", "AGENTRYKIT_STATE_DIR": str(state)}
-        with mock.patch.dict(os.environ, env), mock.patch.object(L.subprocess, "Popen") as popen:
+        with mock.patch.dict(os.environ, env), mock.patch.object(L, "subprocess") as sp:   # not the module itself: without /proc, procfs runs ps
             code = L._retire_oneshot(1.0)
-        self.assertEqual(popen.called, code == 0)
+        self.assertEqual(sp.Popen.called, code == 0)
         return code
 
     def test_a_claude_of_another_ticket_is_not_stopped(self):

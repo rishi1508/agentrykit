@@ -36,8 +36,8 @@ def _environ(pid) -> bytes:
 
 
 def read(pid, name: str) -> bytes:
-    """/proc/<pid>/<name> for name = cmdline, environ, comm or stat (only pid, name, state and ppid are real without
-    /proc; the later fields are 0)."""
+    """/proc/<pid>/<name> for name = cmdline, environ, comm or stat (only pid, name, state, ppid and, as utime, all CPU time
+    are real without /proc; the later fields are 0)."""
     if HAS_PROC:
         with open(f"/proc/{pid}/{name}", "rb") as f:
             return f.read()
@@ -47,10 +47,11 @@ def read(pid, name: str) -> bytes:
         return _environ(pid)
     if name == "comm":
         return os.path.basename(_ps(pid, "-o", "comm=").strip()).encode() + b"\n"
-    if name == "stat":
-        ppid, state = _ps(pid, "-o", "ppid=,state=").split()[:2]
+    if name == "stat":              # one -o per column: BSD ps takes everything after the first "=" as its header
+        ppid, state, used = _ps(pid, "-o", "ppid=", "-o", "state=", "-o", "time=").split()[:3]
         comm = os.path.basename(_ps(pid, "-o", "comm=").strip())
-        return f"{pid} ({comm}) {state[0]} {ppid} {'0 ' * 48}".encode()
+        ticks = int(_seconds(used) * os.sysconf("SC_CLK_TCK"))
+        return f"{pid} ({comm}) {state[0]} {ppid} {'0 ' * 9}{ticks} {'0 ' * 38}".encode()
     raise FileNotFoundError(name)
 
 
@@ -85,14 +86,40 @@ def alive(pid) -> bool:
     return True
 
 
+def parents() -> dict[int, int]:
+    """pid -> parent pid of every process."""
+    out = {}
+    if HAS_PROC:
+        for d in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                out[int(d)] = int(text(d, "stat").rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+        return out
+    try:
+        r = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid="], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return out
+    for line in r.stdout.splitlines():
+        pid, _, ppid = line.strip().partition(" ")
+        if pid.isdigit() and ppid.strip().isdigit():
+            out[int(pid)] = int(ppid)
+    return out
+
+
+def _seconds(clock: str) -> float:
+    """What ps prints for a time: [[dd-]hh:]mm:ss, on macOS with hundredths."""
+    days, _, clock = clock.strip().rpartition("-")
+    secs = 0.0
+    for part in clock.split(":"):
+        secs = secs * 60 + float(part)
+    return secs + int(days or 0) * 86400
+
+
 def age(pid) -> float:
     """Seconds since a process started."""
     if HAS_PROC:
         start = int(text(pid, "stat").rsplit(")", 1)[1].split()[19]) / os.sysconf("SC_CLK_TCK")
         with open("/proc/uptime") as f:
             return float(f.read().split()[0]) - start
-    days, _, clock = _ps(pid, "-o", "etime=").strip().rpartition("-")       # [[dd-]hh:]mm:ss
-    secs = 0
-    for part in clock.split(":"):
-        secs = secs * 60 + int(part)
-    return float(secs + int(days or 0) * 86400)
+    return _seconds(_ps(pid, "-o", "etime="))

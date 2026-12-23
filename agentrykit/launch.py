@@ -57,6 +57,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -1138,6 +1139,9 @@ def _cmd_pane_died(a) -> int:
     except LaunchError:
         info, screen = [], []
     ticket, role, account, name, pid = (info + [""] * 5)[:5]
+    sig = getattr(signal, f"SIG{a.signal.upper().removeprefix('SIG')}", None) if a.signal else None
+    if sig:                                 # tmux on macOS gives the name ("term"), on Linux the number
+        a.signal = str(int(sig))
     note_pane_end(Path(a.state), "pane_died", pane=a.pane, ticket=ticket, role=role, account=account, name=name,
                   pid=pid, status=a.status, signal=a.signal, tail=[ln.rstrip() for ln in screen if ln.strip()][-12:])
     return 0

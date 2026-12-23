@@ -464,7 +464,7 @@ def _git_top(cwd: str) -> str | None:
 
 def _allowed_roots(cwd: str, policy: dict) -> list[str]:
     """Where rm -r may reach: the worktree you are in, temp dirs, the kit's state dir."""
-    roots = ["/tmp", os.path.realpath(os.environ.get("TMPDIR", "/tmp"))]
+    roots = ["/tmp", os.path.realpath("/tmp"), os.path.realpath(os.environ.get("TMPDIR", "/tmp"))]
     top = _git_top(cwd)
     if top:
         roots.append(top)
@@ -493,7 +493,8 @@ def _rm_violation(seg: str, cwd: str, policy: dict) -> str | None:
         return None
     allowed = _allowed_roots(cwd, policy)
     top = _git_top(cwd)
-    wide = {"/", os.path.realpath(HOME), "/tmp", os.path.realpath(os.environ.get("TMPDIR", "/tmp"))}
+    wide = {"/", os.path.realpath(HOME), "/tmp", os.path.realpath("/tmp"),
+            os.path.realpath(os.environ.get("TMPDIR", "/tmp"))}
     if top:
         wide.add(top)
     for t in (t for t in toks[1:] if not t.startswith("-")):

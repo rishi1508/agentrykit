@@ -6,9 +6,19 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from agentrykit import sleepclock as SC
 
 BOOT = 1_700_000_000.0
+REAL_CLOCKS = SC._read_clocks
+
+
+@pytest.fixture(autouse=True)
+def _same_boot():
+    """The machine running this may have booted a minute ago (CI): its own clocks would add a power-off nap."""
+    with clocks(0.0):
+        yield
 
 
 def clocks(total: float, boot_at: float = BOOT):
@@ -66,7 +76,7 @@ class SleepClock(unittest.TestCase):
             self.assertEqual(SC.awake(100.0, 400.0), 300.0)
 
     def test_real_clocks(self):
-        got = SC._read_clocks()
+        got = REAL_CLOCKS()
         if got is not None:
             self.assertGreaterEqual(got[0], 0.0)
         self.assertIsInstance(SC.naps(), list)

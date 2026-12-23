@@ -528,7 +528,9 @@ def _owner(pid: int, dirs: list[str]) -> tuple[str, str, str]:
 
 def renderer(root: Path, cfg: dict, *, now: float | None = None, only_under: str = "",
              proc: str = "/proc") -> list[str]:
-    """One pass. Returns a line per process it stopped (or WOULD stop, when dry)."""
+    """One pass. Returns a line per process it stopped (or WOULD stop, when dry). Linux only: it needs /proc."""
+    if not os.path.isdir(proc):
+        return []
     now = time.time() if now is None else now
     limit_kb = int(float(k(cfg, "renderer_gb", 6)) * GB_KB)
     live_after = int(k(cfg, "renderer_live_after", 0) or 0)
@@ -656,6 +658,12 @@ def sitewatch(root: Path, cfg: dict, *, fetch=_fetch, sleep=time.sleep, now: flo
 
 def claude_count(proc: str = "/proc") -> int:
     """Processes named exactly `claude` (what `pgrep -xc claude` counts)."""
+    if not os.path.isdir(proc):
+        try:
+            r = subprocess.run(["ps", "-A", "-o", "comm="], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return 0
+        return sum(os.path.basename(line.strip()) == "claude" for line in r.stdout.splitlines())
     n = 0
     for p in filter(str.isdigit, os.listdir(proc)):
         try:
@@ -749,14 +757,10 @@ def _live(pid) -> bool:
 
 
 def _descendants(pid: int) -> list[int]:
-    """Live descendants of `pid` (from /proc; [] where there is no /proc)."""
+    """Live descendants of `pid`."""
     kids: dict[int, list[int]] = {}
-    for d in Path("/proc").glob("[0-9]*"):
-        try:
-            ppid = int((d / "stat").read_text().rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
-            continue
-        kids.setdefault(ppid, []).append(int(d.name))
+    for p, ppid in procfs.parents().items():
+        kids.setdefault(ppid, []).append(p)
     out, todo = [], [int(pid)]
     while todo:
         for c in kids.get(todo.pop(), []):
@@ -766,7 +770,7 @@ def _descendants(pid: int) -> list[int]:
 
 
 def _cpu_ticks(pids: list[int]) -> int:
-    """utime + stime of `pids` (clock ticks, from /proc; gone ones count 0)."""
+    """utime + stime of `pids` (clock ticks; gone ones count 0)."""
     n = 0
     for p in pids:
         try:

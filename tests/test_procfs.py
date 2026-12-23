@@ -10,7 +10,7 @@ from agentrykit import procfs as P
 
 PS = {"-ww -o command=": "claude --resume abc\n",
       "-E -ww -o command=": "claude --resume abc AGENTRYKIT_TICKET=T-9 GREETING=hello big world HOME=/Users/sam\n",
-      "-o ppid=,state=": "  41 S+\n", "-o comm=": "/opt/homebrew/bin/claude\n", "-o etime=": " 1-02:03:04\n"}
+      "-o ppid= -o state= -o time=": "  41 S+   1:02.50\n", "-o comm=": "/opt/homebrew/bin/claude\n", "-o etime=": " 1-02:03:04\n"}
 
 
 def fake(cmd, **kw):
@@ -47,9 +47,21 @@ class WithoutProc(unittest.TestCase):
 
 class Here(unittest.TestCase):
     def test_this_process(self):
-        self.assertIn(b"python", P.read(os.getpid(), "cmdline"))
+        self.assertIn(b"python", P.read(os.getpid(), "cmdline").lower())
         self.assertTrue(P.alive(os.getpid()))
         self.assertGreaterEqual(P.age(os.getpid()), 0)
+
+    def test_every_process_and_its_parent(self):
+        for has in {P.HAS_PROC, False}:                  # /proc where there is one, and ps
+            with mock.patch.object(P, "HAS_PROC", has):
+                self.assertEqual(P.parents()[os.getpid()], os.getppid())
+
+    def test_cpu_time_counts_without_proc(self):
+        end = os.times().user + 0.3
+        while os.times().user < end:
+            pass
+        with mock.patch.object(P, "HAS_PROC", False):
+            self.assertRegex(P.text(os.getpid(), "stat").rsplit(")", 1)[1], r"^ [A-Z] \d+ (0 ){9}\d+ 0 ")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "compares ps with /proc")
     def test_ps_agrees_with_proc(self):

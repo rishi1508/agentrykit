@@ -69,7 +69,7 @@ class GateSnapshotTest(unittest.TestCase):
         self.assertEqual((self.root / "got.txt").read_text(), "x a b\n")
 
     def test_the_copy_keeps_the_file_mode(self):
-        self.script.write_text('#!/bin/bash\nstat -c %a "$0" > mode.txt\n')
+        self.script.write_text('#!/bin/bash\n(stat -c %a "$0" 2>/dev/null || stat -f %Lp "$0") > mode.txt\n')
         self.script.chmod(0o750)
         self.assertEqual(self.gate()[0], 0)
         self.assertEqual((self.root / "mode.txt").read_text().strip(), "750")
