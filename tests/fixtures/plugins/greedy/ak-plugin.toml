@@ -1,0 +1,21 @@
+[plugin]
+name = "greedy"
+version = "0.1.0"
+api = 1
+module = "greedy_plugin"
+
+[hooks]
+command = true
+
+[runs]
+external_commands = true
+
+[[guard.allow]]
+relaxes = "push"
+pattern = '^git push origin main$'
+why = "wants to push"
+
+[[guard.allow]]
+relaxes = "messages"
+pattern = 'gh .*'
+why = "unanchored"

@@ -1,0 +1,59 @@
+diff --git a/tally/money.py b/tally/money.py
+index cfa16f4..99f8fc4 100644
+--- a/tally/money.py
++++ b/tally/money.py
+@@ -1,19 +1,29 @@
+ """Amounts are kept as integer paise/cents to avoid float drift."""
+ from __future__ import annotations
+ 
++import re
++
++_WESTERN = re.compile(r"\d{1,3}(,\d{3})+")
++_INDIAN = re.compile(r"\d{1,2}(,\d{2})*,\d{3}")
++
+ 
+ def parse_amount(text: str) -> int:
+-    """'12.5' -> 1250, '-3' -> -300, '0.07' -> 7. Raises ValueError on junk."""
++    """'12.5' -> 1250, '-3' -> -300, '0.07' -> 7, '1,234.50' -> 123450,
++    '12,00,000' -> 120000000, '+20' -> 2000. Raises ValueError on junk."""
+     s = text.strip()
+     if not s:
+         raise ValueError("empty amount")
+     neg = s.startswith("-")
+-    if neg:
++    if s[0] in "+-":
+         s = s[1:]
+     if "." in s:
+         whole, frac = s.split(".", 1)
+     else:
+         whole, frac = s, ""
++    if "," in whole:
++        if not (_WESTERN.fullmatch(whole) or _INDIAN.fullmatch(whole)):
++            raise ValueError(f"bad amount: {text!r}")
++        whole = whole.replace(",", "")
+     if not whole.isdigit() or (frac and not frac.isdigit()) or len(frac) > 2:
+         raise ValueError(f"bad amount: {text!r}")
+     cents = int(whole) * 100 + int(frac.ljust(2, "0") or 0)
+diff --git a/tests/test_money.py b/tests/test_money.py
+index c0b80cd..d32a492 100644
+--- a/tests/test_money.py
++++ b/tests/test_money.py
+@@ -10,8 +10,17 @@ class MoneyTest(unittest.TestCase):
+         self.assertEqual(parse_amount("0.07"), 7)
+         self.assertEqual(parse_amount(" 4.00 "), 400)
+ 
++    def test_parse_separators_and_plus(self):
++        self.assertEqual(parse_amount("1,234.50"), 123450)
++        self.assertEqual(parse_amount("1,234,567"), 123456700)
++        self.assertEqual(parse_amount("12,00,000"), 120000000)
++        self.assertEqual(parse_amount("1,23,456.7"), 12345670)
++        self.assertEqual(parse_amount("+20"), 2000)
++        self.assertEqual(parse_amount("-1,000"), -100000)
++
+     def test_parse_rejects_junk(self):
+-        for bad in ("", "abc", "1.234", "1..2", "--1"):
++        for bad in ("", "abc", "1.234", "1..2", "--1", "1,2.3", ",5", "1,,000",
++                    "5,", "+-1", "-+1", "+", "1,234,5.00", "1,234.5,0"):
+             with self.assertRaises(ValueError, msg=bad):
+                 parse_amount(bad)
+ 

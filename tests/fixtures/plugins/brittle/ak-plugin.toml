@@ -1,0 +1,17 @@
+[plugin]
+name = "brittle"
+version = "0.1.0"
+api = 1
+requires_kit = ">=0.1.0"
+module = "brittle_plugin"
+summary = "Test plugin that raises wherever it is told to."
+
+[hooks]
+cap_bonus = true
+duties = ["boom", "hang"]
+command = true
+
+[runs]
+external_commands = false
+network = false
+writes_outside_state = []

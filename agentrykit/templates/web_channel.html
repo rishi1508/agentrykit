@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Channel</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style nonce="__NONCE__">
+:root { --bg: #fafaf9; --surface: #ffffff; --text: #1c1917; --muted: #57534e; --border: #e7e5e4; --accent: #4338ca; --loud: #b91c1c; --loud-bg: #fef2f2; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0c0a09; --surface: #1c1917; --text: #f5f5f4; --muted: #a8a29e; --border: #292524; --accent: #a5b4fc; --loud: #fca5a5; --loud-bg: #2a1212; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+header { position: sticky; top: 0; background: var(--bg); border-bottom: 1px solid var(--border); padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+h1 { font-size: 17px; margin: 0 8px 0 0; }
+input { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; min-height: 40px; flex: 1 1 140px; min-width: 0; }
+label { display: flex; gap: 6px; align-items: center; color: var(--muted); min-height: 40px; }
+main { padding: 12px 16px 40px; max-width: 900px; margin: 0 auto; }
+article { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin: 0 0 10px; }
+article.urgent { border-color: var(--loud); background: var(--loud-bg); }
+.meta { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.meta b { color: var(--text); }
+.urgent .flag { color: var(--loud); font-weight: 700; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.5 ui-monospace, monospace; margin: 6px 0 0; }
+.note { color: var(--muted); padding: 24px 0; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Channel</h1>
+  <input id="q" type="search" placeholder="Search words" aria-label="Search">
+  <input id="who" type="search" placeholder="@name" aria-label="Only posts from or to a name">
+  <label><input id="urgent" type="checkbox"> urgent</label>
+</header>
+<main id="list"><p class="note">Loading…</p></main>
+<script nonce="__NONCE__">
+const m = location.hash.match(/k=([^&]+)/);
+if (m) { try { sessionStorage.setItem("ak-k", m[1]); } catch (e) {} history.replaceState(null, "", location.pathname + location.search); }
+let KEY = m ? m[1] : null;
+if (!KEY) { try { KEY = sessionStorage.getItem("ak-k"); } catch (e) {} }
+const project = decodeURIComponent(location.pathname.split("/")[2] || "");
+const $ = (id) => document.getElementById(id);
+let timer = 0, last = "";
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+async function load() {
+  if (!KEY) { $("list").replaceChildren(el("p", "note", "Open the link `ak home web` prints.")); return; }
+  const qs = new URLSearchParams({q: $("q").value, who: $("who").value.replace(/^@/, ""), limit: "300"});
+  if ($("urgent").checked) qs.set("urgent", "1");
+  let data;
+  try {
+    const r = await fetch("/api/channel/" + encodeURIComponent(project) + "?" + qs, {headers: {"X-AK-Token": KEY}});
+    data = await r.json();
+    if (!r.ok) throw new Error(data.error || r.status);
+  } catch (e) { $("list").replaceChildren(el("p", "note", "Could not load: " + e.message)); return; }
+  const sig = JSON.stringify(data.posts.length ? data.posts[data.posts.length - 1] : null) + data.posts.length + qs;
+  if (sig === last) return;
+  last = sig;
+  document.title = data.name + " · Channel";
+  $("title").textContent = data.name + " · Channel";
+  if (!data.posts.length) { $("list").replaceChildren(el("p", "note", "No posts.")); return; }
+  const nodes = data.posts.slice().reverse().map((p) => {
+    const a = el("article", p.urgent ? "urgent" : "");
+    const meta = el("div", "meta");
+    if (p.urgent) meta.append(el("span", "flag", "URGENT · "));
+    meta.append((p.at || "").replace("T", " ") + " · ", el("b", "", p.from || p.head || "?"));
+    if (p.to && p.to.length) meta.append(" → " + p.to.map((x) => "@" + x).join(" "));
+    a.append(meta, el("pre", "", p.body || ""));
+    return a;
+  });
+  $("list").replaceChildren(...nodes);
+}
+const later = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
+$("q").addEventListener("input", later);
+$("who").addEventListener("input", later);
+$("urgent").addEventListener("change", load);
+load();
+setInterval(load, 5000);
+</script>
+</body>
+</html>

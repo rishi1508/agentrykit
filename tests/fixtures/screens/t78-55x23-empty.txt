@@ -1,0 +1,22 @@
+           [1mClaude Code[0m [38;5;246mv2.1.346[39m
+[38;5;174m ▐[48;5;16m▛███▛█[39m[49m   [38;5;246mFable 5.2 with medium effort[39m
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;246mClaude Team[39m
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;246m/…/repro[39m
+
+[38;5;220m⚠[39m [38;5;220mRemote managed settings failed to load (access denied
+[39m  [38;5;220m(403)) · no remote policy applied[38;5;246m · /status for [39m
+  [38;5;246mdetails[39m
+
+[38;5;220m∷[39m [3m[38;5;246mRemote Control disconnected — couldn't verify[0m
+  [3m[38;5;246myour organization's policy — check your [0m
+  [3m[38;5;246mnetwork connection and try again[0m
+
+[38;5;246m[48;5;237m❯[39m [38;5;231m/rename [Home (main)] Home, urgent, owner-visible: [39m [49m
+[38;5;231m[48;5;237mduplicate replies went out[39m                            [49m
+[38;5;246m  ⎿  [39mSession renamed to: [Home (main)] Home, urgent,
+     owner-visible: duplicate replies went out
+
+[38;5;244m [Home (main)] Home, urgent, owner-visible: duplicat… ─
+[39m❯ 
+[38;5;244m───────────────────────────────────────────────────────
+[39m  [38;5;220m⏵⏵ auto mode on[38;5;246m (shift+tab to cycle) · ← 1 agent[39m

@@ -1,0 +1,91 @@
+"""The kit's `ardia` shim retries only Ardia's 'too many programs' refusal, replaying stdin each time."""
+import os
+import signal
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from agentrykit import launch as L
+
+BUSY = ("Ardia didn't let this program control it (Too many programs are connected to Ardia or waiting to be "
+        "let in. Try again in a minute.)")
+
+
+class ArdiaShimTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.shim = self.new_shim(base / "state")
+        self.real = base / "real"
+        self.real.mkdir()
+        self.count = base / "count"
+
+    @staticmethod
+    def new_shim(state):
+        with mock.patch.object(L, "shim_kit", return_value=Path(__file__).resolve().parent.parent), \
+                mock.patch("agentrykit.roles.machine_context", return_value={"ardia": "1", "language": ""}):
+            return L.ensure_shim(state)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fake(self, fails: int, msg: str = BUSY):
+        """A fake real ardia: refused `fails` times, then prints its args and stdin."""
+        f = self.real / "ardia"
+        f.write_text(f"""#!/bin/sh
+n=$(cat {self.count} 2>/dev/null || echo 0); n=$((n+1)); echo $n > {self.count}
+if [ $n -le {fails} ]; then echo "{msg}" >&2; exit 1; fi
+echo "args: $*"; cat
+""")
+        f.chmod(0o755)
+
+    def run_shim(self, *args, stdin="console.log(1)\n"):
+        env = {**os.environ, "PATH": L.with_shim(f"{self.real}{os.pathsep}/usr/bin:/bin", self.shim),
+               "AK_ARDIA_RETRY_SLEEP": "0"}
+        return subprocess.run([str(self.shim / "ardia"), *args], input=stdin, capture_output=True, text=True,
+                              env=env, timeout=60)
+
+    def test_busy_refusal_is_retried_with_stdin_replayed(self):
+        self.fake(2)
+        r = self.run_shim("browse", "script", "--close")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "args: browse script --close\nconsole.log(1)\n")
+        self.assertEqual(r.stderr, "")
+        self.assertEqual(self.count.read_text().strip(), "3")
+
+    def test_gives_up_after_four_retries(self):
+        self.fake(99)
+        r = self.run_shim("browse", "list")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Too many programs", r.stderr)
+        self.assertEqual(self.count.read_text().strip(), "5")
+
+    def test_other_errors_pass_through_at_once(self):
+        self.fake(1, "outcome_unknown: ECONNRESET")
+        r = self.run_shim("browse", "click")
+        self.assertEqual((r.returncode, r.stderr), (1, "outcome_unknown: ECONNRESET\n"))
+        self.assertEqual(self.count.read_text().strip(), "1")
+
+    def test_two_kits_on_path_reach_the_real_ardia(self):
+        """Two projects' shims on one PATH called each other in an endless chain."""
+        self.fake(0)
+        other = self.new_shim(Path(self.tmp.name) / "state2")
+        for first, second in ((self.shim, other), (other, self.shim)):
+            path = os.pathsep.join(map(str, (first, second, self.real, "/usr/bin", "/bin")))
+            p = subprocess.Popen([str(first / "ardia"), "tab", "list"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, env={**os.environ, "PATH": path},
+                                 start_new_session=True)
+            try:
+                out, err = p.communicate("x\n", timeout=15)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)   # the whole chain, not only its first shim
+                p.communicate()
+                self.fail("the shims call each other")
+            self.assertEqual((p.returncode, out), (0, "args: tab list\nx\n"), err)
+        self.assertEqual(self.count.read_text().strip(), "2")
+
+
+if __name__ == "__main__":
+    unittest.main()

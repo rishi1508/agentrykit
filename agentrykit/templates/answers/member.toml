@@ -1,0 +1,4 @@
+# ak init --from member.toml : joining a repo that already has .agentrykit/config.toml.
+# The team's config is kept; only this machine is set up (state dir, guard hook, cockpit).
+[project]
+user_type = "member"

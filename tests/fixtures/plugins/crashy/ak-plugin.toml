@@ -1,0 +1,8 @@
+[plugin]
+name = "crashy"
+version = "0.1.0"
+api = 1
+module = "crashy_plugin"
+
+[hooks]
+command = true

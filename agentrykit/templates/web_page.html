@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>AgentryKit Home</title>
+<style nonce="__NONCE__">
+:root {
+  --bg: #f7f7f5; --surface: #ffffff; --surface-2: #efeee9; --border: #dcdad3;
+  --text: #1c1b18; --muted: #5f5c54; --accent: #2f5bd3; --accent-text: #ffffff;
+  --ok: #1f7a3d; --warn: #9a5a00; --danger: #b3261e; --focus: #2f5bd3;
+  --btn-border: #807d74;   /* 3:1 or better against the surfaces: a button's edge is what says "button" */
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111110; --surface: #1b1b19; --surface-2: #252522; --border: #34332f;
+    --text: #ecebe6; --muted: #a3a097; --accent: #8aa8ff; --accent-text: #0d1430;
+    --ok: #6fcf8f; --warn: #f0b35a; --danger: #ff8a80; --focus: #8aa8ff;
+    --btn-border: #7d7a72;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 980px; margin: 0 auto; padding: 16px; }
+header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 15px; margin: 24px 0 8px; color: var(--muted); font-weight: 600; letter-spacing: .02em; }
+.muted { color: var(--muted); }
+.num { font-variant-numeric: tabular-nums; }
+.err { color: var(--danger); }
+table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th { font-size: 12px; color: var(--muted); font-weight: 600; background: var(--surface-2); }
+tr:last-child td { border-bottom: 0; }
+.tablewrap { overflow-x: auto; }
+ol#queue { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.item { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
+.item.sel { border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus) inset; }
+.item .top { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.item .title { font-weight: 600; }
+.badge { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--surface-2); color: var(--muted); }
+.badge.blocked { color: var(--danger); }
+.badge.review { color: var(--warn); }
+.ask { margin: 6px 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ev { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.ev button { color: var(--accent); padding: 4px 8px; }
+.forged { color: var(--danger); font-size: 13px; margin: 0 0 8px; }
+.ev img, .ev video { max-height: 96px; max-width: 160px; border-radius: 6px; border: 1px solid var(--border); display: block; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+button { font: inherit; min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--btn-border);
+  background: var(--surface-2); color: var(--text); cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button:focus-visible, textarea:focus-visible, a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+kbd { font: 12px ui-monospace, monospace; padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted); }
+.reply { margin-top: 8px; }
+.reply .actions { margin-top: 8px; }
+.stale button, button:disabled { opacity: .5; cursor: not-allowed; }
+.stale .item { border-style: dashed; }
+#recent { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+#recent li { overflow-wrap: anywhere; }
+dialog { width: min(960px, calc(100% - 24px)); max-height: calc(100% - 24px); padding: 0; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+dialog::backdrop { background: rgba(0, 0, 0, .55); }
+.vhead { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 8px 8px 14px;
+  border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface); }
+.vhead strong { overflow-wrap: anywhere; }
+#vbody { padding: 12px 14px; overflow: auto; }
+#vbody img, #vbody video { max-width: 100%; max-height: 75vh; display: block; margin: 0 auto; }
+#vbody ul { list-style: none; margin: 0 0 12px; padding: 0; font: 13px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+#vbody pre { margin: 0; white-space: pre; overflow: auto; font: 12px/1.4 ui-monospace, monospace; }
+.add { color: var(--ok); } .del { color: var(--danger); } .hunk { color: var(--muted); }
+#toast button { min-height: 32px; margin-left: 10px; background: transparent; color: inherit; border-color: currentColor; }
+textarea { width: 100%; min-height: 64px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
+.empty { padding: 20px; text-align: center; color: var(--muted); background: var(--surface); border: 1px dashed var(--border); border-radius: 12px; }
+#help { display: none; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-top: 12px; }
+#help.open { display: block; }
+#toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); background: var(--text); color: var(--bg);
+  padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; visibility: hidden; max-width: calc(100% - 32px); }
+#toast.show { opacity: 1; visibility: visible; }
+@media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
+.who { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+.who strong { color: var(--text); font-weight: 600; }
+.summary { margin: 0 0 8px; color: var(--muted); overflow-wrap: anywhere; }
+.change { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 8px; }
+.change button { color: var(--accent); }
+.outcomes { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); display: grid;
+  grid-template-columns: max-content 1fr; gap: 2px 10px; font-size: 13px; }
+.outcomes dt { color: var(--muted); }
+.outcomes dd { margin: 0; overflow-wrap: anywhere; }
+.bhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 24px 0 8px; }
+.bhead h2 { margin: 0; }
+select { font: inherit; min-height: 44px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--btn-border);
+  background: var(--surface-2); color: var(--text); }
+.board { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.col { background: var(--surface-2); border-radius: 10px; padding: 8px; min-width: 0; }
+.col h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--muted); display: flex; justify-content: space-between; }
+.col ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.tk { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; font-size: 13px; }
+.tk.you { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn) inset; }
+.tk .t { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.tk .m { color: var(--muted); font-size: 12px; display: flex; gap: 6px; flex-wrap: wrap; }
+.tk .p0 { color: var(--danger); font-weight: 600; }
+.col .none { color: var(--muted); font-size: 12px; }
+.dfile { border: 1px solid var(--border); border-radius: 8px; margin: 0 0 8px; }
+.dfile summary { cursor: pointer; padding: 8px 10px; font: 13px/1.4 ui-monospace, monospace; overflow-wrap: anywhere; min-height: 44px;
+  display: flex; align-items: center; gap: 8px; }
+.dl { display: grid; grid-template-columns: 4.5ch 4.5ch 1fr; font: 12px/1.45 ui-monospace, monospace; }
+.dl .ln { color: var(--muted); text-align: right; padding-right: 6px; user-select: none; }
+.dl .code { white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 6px; border-left: 1px solid var(--border); }
+.dl.add { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.dl.del { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.dl.hunk .code { color: var(--muted); }
+button.primary kbd { color: inherit; border-color: currentColor; }
+@media (max-width: 600px) {
+  .hide-sm, button kbd { display: none; }
+  .board { grid-template-columns: repeat(5, 78%); overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 4px; }
+  .col { scroll-snap-align: start; }
+  .outcomes { grid-template-columns: 1fr; }
+  .outcomes dd { margin-bottom: 4px; }
+  th, td { padding: 8px 6px; }
+}
+</style>
+</head>
+<body>
+<main id="main">
+  <header>
+    <h1>Home</h1>
+    <span class="muted num" id="stamp" role="status">loading…</span>
+    <button id="notify" hidden>Tell me when something needs me</button>
+    <span id="notify-off" class="muted" hidden>No notifications here: the browser allows them only over https or on this computer's own page.</span>
+  </header>
+  <p id="auth" class="err" hidden>No key. Run <code>ak home web --open</code> in your own terminal.</p>
+
+  <h2 id="qhead">Decisions</h2>
+  <ol id="queue" aria-labelledby="qhead"></ol>
+  <div id="help" role="note">
+    <kbd>j</kbd>/<kbd>k</kbd> move · <kbd>a</kbd> go to Approve (then <kbd>Enter</kbd>) · <kbd>x</kbd> reject · <kbd>r</kbd> reply
+    (<kbd>Ctrl</kbd>+<kbd>Enter</kbd> send, <kbd>Esc</kbd> cancel) · <kbd>o</kbd> open evidence · <kbd>?</kbd> this help.
+    Every answer can be undone for 5 seconds.
+  </div>
+
+  <div class="bhead"><h2 id="bheadt">Board</h2>
+    <select id="bproj" aria-label="Project shown on the board"></select></div>
+  <div id="board" class="board" aria-labelledby="bheadt"></div>
+
+  <h2>Projects</h2>
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th>Project</th><th>Priority</th><th class="num">Open</th><th class="num">Active</th>
+        <th class="num">Blocked</th><th class="num">Review</th><th class="num hide-sm">Workers</th><th class="hide-sm">Last</th></tr></thead>
+      <tbody id="projects"></tbody>
+    </table>
+  </div>
+
+  <h2 id="rhead" hidden>Recent answers</h2>
+  <ul id="recent" aria-labelledby="rhead"></ul>
+</main>
+<dialog id="viewer" aria-labelledby="vtitle">
+  <div class="vhead"><strong id="vtitle"></strong><button id="vclose">Close</button></div>
+  <div id="vbody"></div>
+</dialog>
+<div id="toast" role="status" aria-live="polite"><span id="toasttext"></span><button id="undo" hidden>Undo</button></div>
+<script nonce="__NONCE__">
+"use strict";
+const UNDO_MS = 5000;      // an answer is held this long before it is sent, so it can be taken back
+const POLL_MS = 5000;
+const STALE_MS = 20000;    // older data than this is shown, but cannot be answered
+const m = location.hash.match(/k=([^&]+)/);
+if (m) { try { sessionStorage.setItem("ak-k", m[1]); } catch (e) {} history.replaceState(null, "", location.pathname); }
+let KEY = m ? m[1] : null;
+if (!KEY) { try { KEY = sessionStorage.getItem("ak-k"); } catch (e) {} }
+let items = [], sel = 0, held = [], dataAt = 0, offline = "", drawn = "";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? String(Math.trunc(n)) : "0"; };
+const ago = (t) => { const ms = typeof t === "number" ? t : Date.parse(t); if (!t || !Number.isFinite(ms)) return "-";
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  return s < 5 ? "now" : s < 90 ? Math.round(s) + "s" : s < 5400 ? Math.round(s / 60) + "m" : s < 129600 ? Math.round(s / 3600) + "h" : Math.round(s / 86400) + "d"; };
+const id = (it) => it.key + " " + it.ticket;
+const PRI = {P0: "urgent", P1: "normal", P2: "low"};
+const pri = (p) => PRI[p] || "normal";   // P0/P1/P2 are the board's codes; the page says what they mean
+const isStale = () => !!offline || !dataAt || Date.now() - dataAt > STALE_MS;
+
+function toast(t, canUndo) {
+  $("toasttext").textContent = t; $("undo").hidden = !canUndo; $("toast").classList.add("show");
+  clearTimeout(toast.h); toast.h = setTimeout(() => $("toast").classList.remove("show"), canUndo ? UNDO_MS : 2600);
+}
+
+async function api(path, body, keepalive) {
+  const r = await fetch(path, body ? {method: "POST", keepalive: !!keepalive, headers: {"X-AK-Token": KEY, "Content-Type": "application/json"}, body: JSON.stringify(body)}
+                                   : {headers: {"X-AK-Token": KEY}});
+  if (r.status === 403) { $("auth").hidden = false; throw new Error("forbidden"); }
+  const ct = r.headers.get("Content-Type") || "";
+  const data = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error(data.error || r.status);
+  return data;
+}
+
+function evidence(it) {
+  const ev = (it.evidence || []).map((e) => {
+    const inner = e.kind === "image" ? `<img data-thumb="${esc(e.url)}" alt="${esc(e.caption || e.file)}">` : (e.kind === "video" ? "▶ " : "📄 ") + esc(e.file);
+    return `<button data-ev="${esc(e.url)}" data-kind="${esc(e.kind)}" data-name="${esc(e.caption || e.file)}" title="${esc(e.caption || e.file)}">` + inner + "</button>";
+  });
+  return ev.length ? '<div class="ev">' + ev.join("") + "</div>" : "";
+}
+
+function actions(it) {
+  const approve = it.status === "review" ? '<button class="primary" data-v="approve">Approve <kbd>a</kbd></button>' : "";
+  const reply = it.status === "blocked" ? '<button class="primary" data-v="reply">Reply <kbd>r</kbd></button>' : '<button data-v="reply">Reply <kbd>r</kbd></button>';
+  return approve + '<button data-v="reject">Reject <kbd>x</kbd></button>' + reply;
+}
+
+function change(it) {   // the change in numbers; the raw diff stays behind the button
+  const f = it.files || [];
+  if (!it.diff) return "";
+  const add = f.reduce((n, x) => n + Number(x.add || 0), 0), del = f.reduce((n, x) => n + Number(x.del || 0), 0);
+  const what = f.length ? num(f.length) + (f.length === 1 ? " file changed" : " files changed") + ' <span class="add">+' + num(add) + '</span> <span class="del">−' + num(del) + "</span>" : "No changes yet";
+  return '<p class="change"><span>' + what + `</span><button data-diff="${esc(it.diff)}" data-name="${esc("The change: " + it.title)}">See the change</button></p>`;
+}
+
+function outcomes(it) {   // what each answer does, before it is pressed
+  const rows = [["If you approve", it.if_approve], ["If you reject", it.if_reject], ["If you reply", it.if_reply]].filter((r) => r[1]);
+  return rows.length ? '<dl class="outcomes">' + rows.map((r) => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join("") + "</dl>" : "";
+}
+
+function card(it, i) {
+  const forged = it.forged ? '<p class="forged">An answer was written on this ticket that did not come from you. It is ignored.</p>' : "";
+  return `
+    <li class="item${i === sel ? " sel" : ""}" data-i="${num(i)}" aria-current="${i === sel}">
+      <div class="top"><span class="badge ${esc(it.status)}">${esc(it.status === "review" ? "ready for review" : "needs an answer")}</span>
+        <span class="title">${esc(it.title)}</span>
+        <span class="muted">${esc(it.project)} · ${esc(it.label || it.ticket)} · ${esc(pri(it.priority))}</span></div>
+      <p class="who"><strong>${esc(it.who)}</strong> asks · ${ago(it.asked) === "now" ? "just now" : ago(it.asked) + " ago"}</p>
+      <div class="ask">${esc(it.ask || "(no question written)")}</div>` + forged + `
+      ${it.summary ? '<p class="summary">' + esc(it.summary) + "</p>" : ""}
+      ${change(it)}
+      ${evidence(it)}
+      ${outcomes(it)}
+      <div class="actions">${actions(it)}</div>
+      <div class="reply" hidden><textarea aria-label="Answer for ${esc(it.label || it.ticket)}"></textarea>
+        <div class="actions"><button class="primary" data-act="send">Send</button><button data-act="cancel">Cancel</button>
+          <span class="muted hide-sm"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> sends · <kbd>Esc</kbd> cancels</span></div></div>
+    </li>`;
+}
+
+function renderQueue() {
+  const q = $("queue");
+  $("qhead").textContent = items.length ? "Decisions (" + items.length + ")" : "Decisions";
+  document.title = (items.length ? "(" + items.length + ") " : "") + "AgentryKit Home";   // seen from another tab
+  if (!items.length) { q.innerHTML = '<li class="empty">Nothing waits for you.</li>'; return; }
+  sel = Math.min(sel, items.length - 1);
+  q.innerHTML = items.map(card).join("");
+  loadThumbs();
+}
+
+const thumbs = {};  // url -> blob URL; images need the key header, so they come through fetch
+function loadThumbs() {
+  document.querySelectorAll("img[data-thumb]").forEach(async (img) => {
+    const u = img.dataset.thumb;
+    if (!thumbs[u]) thumbs[u] = fetch(u, {headers: {"X-AK-Token": KEY}}).then((r) => r.ok ? r.blob() : null)
+      .then((b) => b && URL.createObjectURL(b)).catch(() => null);
+    const src = await thumbs[u]; if (src) img.src = src;
+  });
+}
+
+function renderProjects(ov) {
+  const rows = ov.projects || [];
+  $("projects").innerHTML = rows.length ? rows.map((p) => p.missing
+    ? `<tr><td>${esc(p.name)}</td><td>${esc(p.priority)}</td><td colspan="6" class="muted">missing: ${esc(p.root)}</td></tr>`
+    : `<tr><td>${esc(p.name)}</td><td>${esc(p.priority)}${p.paused ? " (paused)" : ""}</td><td class="num">${num(p.open)}</td>
+       <td class="num">${num(p["in-progress"])}</td><td class="num">${num(p.blocked)}</td><td class="num">${num(p.review)}</td>
+       <td class="num hide-sm">${num(p.workers)}</td><td class="hide-sm">${ago(p.last)}</td></tr>`).join("")
+    : '<tr><td colspan="8" class="muted">No projects yet. A project shows here once AgentryKit is set up in it.</td></tr>';
+}
+
+const COLS = {"queued": "Queued", "in-progress": "Working", "blocked": "Blocked", "review": "Review", "done": "Done"};
+let boardKey = null, boardDrawn = "";
+try { boardKey = sessionStorage.getItem("ak-board"); } catch (e) {}
+
+function renderPicker(rows) {
+  const ok = rows.filter((p) => !p.missing), keys = ok.map((p) => p.key || p.name);
+  if (!keys.includes(boardKey)) boardKey = keys[0] || null;
+  const sig = keys.join("\n");
+  if ($("bproj").dataset.sig !== sig) {
+    $("bproj").innerHTML = ok.map((p) => `<option value="${esc(p.key || p.name)}">${esc(p.name)}</option>`).join("");
+    $("bproj").dataset.sig = sig;
+  }
+  $("bproj").value = boardKey || "";
+}
+
+function column(c) {   // one board column; a card that waits on the owner is outlined
+  const cards = c.cards.map((t) => `<li class="tk${t.needs_owner ? " you" : ""}"><div class="t">${esc(t.title)}</div>
+    <div class="m"><span class="${esc(t.priority === "P0" ? "p0" : "")}">${esc(pri(t.priority))}</span><span>${esc(t.label || t.ticket)}</span>
+    <span>${esc(t.owner || t.role)}</span><span>${ago(t.updated)}</span>${t.needs_owner ? "<strong>needs you</strong>" : ""}</div></li>`).join("");
+  return `<section class="col"><h3><span>${esc(COLS[c.status] || c.status)}</span><span class="num">${num(c.cards.length)}</span></h3>`
+    + (cards ? "<ol>" + cards + "</ol>" : '<p class="none">none</p>') + "</section>";
+}
+
+async function refreshBoard() {
+  if (!boardKey) { $("board").innerHTML = '<p class="muted">No project to show.</p>'; boardDrawn = ""; return; }
+  try {
+    const b = await api("/api/board/" + encodeURIComponent(boardKey)), sig = JSON.stringify(b);
+    if (sig !== boardDrawn) { boardDrawn = sig; $("board").innerHTML = b.columns.map(column).join(""); }
+  } catch (e) { /* the stamp already says offline */ }
+}
+
+// Be told, not have to look: the tab title counts, and with permission (asked on a click,
+// never on load) a desktop notification names a new decision while this tab is in the background.
+let seen = null;          // decisions already known; null until the first load, so opening the page tells nothing
+const canNotify = () => "Notification" in window && window.isSecureContext;
+const notifyOn = () => canNotify() && Notification.permission === "granted";
+function notifyButton() { $("notify").hidden = !(canNotify() && Notification.permission === "default"); $("notify-off").hidden = window.isSecureContext !== false; }
+function tell(q) {
+  const fresh = seen ? q.filter((it) => !seen.has(id(it))) : [];
+  seen = new Set(q.map(id));
+  if (!fresh.length || !notifyOn() || (!document.hidden && document.hasFocus())) return;
+  const it = fresh[0];
+  const n = new Notification(fresh.length === 1 ? it.who + " needs you: " + it.title : fresh.length + " decisions need you",
+    {body: fresh.length === 1 ? it.ask || "" : fresh.map((x) => x.title).join("\n"), tag: "ak-decision"});
+  n.addEventListener("click", () => { window.focus(); n.close(); });
+}
+
+function renderRecent(h) {
+  $("rhead").hidden = !h.length;
+  $("recent").innerHTML = h.map((x) => `<li><span class="muted">${ago(x.at)}</span> ${esc(x.project)} · ${esc(x.label || x.ticket)} ${esc(x.title)}: <strong>${esc(x.verdict)}</strong> ${esc(x.text)}</li>`).join("");
+}
+
+function stamp() {   // how old the data on screen is; old or offline data cannot be answered
+  const stale = isStale();
+  $("main").classList.toggle("stale", stale);
+  if (!KEY) return;
+  $("stamp").textContent = !dataAt ? (offline ? "offline: " + offline : "loading…")
+    : (offline ? "offline, showing data from " : "updated ") + ago(dataAt) + (dataAt && Date.now() - dataAt >= 5000 ? " ago" : "");
+}
+
+async function refresh() {
+  if (!KEY) { $("auth").hidden = false; $("stamp").textContent = ""; return; }
+  try {
+    const [ov, q, h] = await Promise.all([api("/api/overview"), api("/api/queue"), api("/api/history")]);
+    dataAt = Date.now(); offline = "";
+    renderProjects(ov); renderRecent(h); renderPicker(ov.projects || []); tell(q); refreshBoard();
+    const next = q.filter((it) => !held.some((p) => id(p.it) === id(it)));
+    const sig = JSON.stringify(next);
+    // never redraw under someone typing, and not at all when nothing changed (focus stays where it was)
+    if (sig !== drawn && !document.querySelector(".reply:not([hidden])")) {
+      const cur = items[sel] && id(items[sel]);
+      const held = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.v : "";
+      items = next; drawn = sig;
+      const at = items.findIndex((it) => id(it) === cur);
+      if (at >= 0) sel = at;
+      renderQueue();
+      if (held && at >= 0) { const b = document.querySelector('.item.sel button[data-v="' + held + '"]'); if (b) b.focus(); }
+    }
+  } catch (e) { if (e.message !== "forbidden") offline = String(e.message || "no answer"); }
+  stamp();
+}
+
+// An answer is not sent at once: the card leaves the list, a toast offers Undo, and it goes after UNDO_MS.
+// Each answer is held with its own timer, so a second quick answer never cuts the first one's Undo short.
+function decide(verdict, text) {
+  const it = items[sel];
+  if (!it) return;
+  if (isStale()) return toast("This list is out of date; wait for it to update");
+  if (verdict === "approve" && it.status !== "review") return toast("Only a review can be approved");
+  const p = {it, at: sel, verdict, text: text || ""};
+  held.push(p);
+  items.splice(sel, 1); drawn = JSON.stringify(items); renderQueue();
+  p.h = setTimeout(() => send(p), UNDO_MS);
+  toast((it.label || it.ticket) + ": " + (verdict === "reply" ? "reply" : verdict) + " in 5 seconds", true);
+}
+
+function undo() {   // take back the latest held answer
+  const p = held.pop();
+  if (!p) return;
+  clearTimeout(p.h);
+  items.splice(Math.min(p.at, items.length), 0, p.it); sel = Math.min(p.at, items.length - 1);
+  drawn = JSON.stringify(items);
+  renderQueue(); toast((p.it.label || p.it.ticket) + ": not sent", held.length > 0);
+}
+
+function send(p, leaving) {
+  const i = held.indexOf(p);
+  if (i < 0) return;
+  held.splice(i, 1); clearTimeout(p.h);
+  api("/api/decide", {project: p.it.key, ticket: p.it.ticket, verdict: p.verdict, text: p.text}, leaving)
+    .then(() => { if (!leaving) { toast((p.it.label || p.it.ticket) + ": sent"); refresh(); } })
+    .catch((e) => { if (leaving) return; toast((p.it.label || p.it.ticket) + ": not sent (" + e.message + ")"); drawn = ""; refresh(); });
+}
+
+function flush(leaving) {   // send every held answer now
+  held.slice().forEach((p) => send(p, leaving));
+}
+
+function mark(i) {   // select a card without drawing the list again (focus and typed text stay)
+  sel = Math.max(0, Math.min(items.length - 1, i));
+  document.querySelectorAll("#queue .item").forEach((li, n) => { li.classList.toggle("sel", n === sel); li.setAttribute("aria-current", n === sel); });
+  return document.querySelector("#queue .item.sel");
+}
+function select(i) { const li = mark(i); if (li) li.scrollIntoView({block: "nearest"}); }
+
+function openReply(v) {
+  const li = document.querySelector("#queue .item.sel");
+  if (!li) return;
+  const box = li.querySelector(".reply"); box.hidden = false; box.dataset.v = v;
+  box.querySelector('[data-act="send"]').textContent = v === "reject" ? "Send back" : "Send reply";
+  const ta = box.querySelector("textarea"); ta.placeholder = v === "reject" ? "What to change" : "Your answer"; ta.focus();
+}
+function closeReply(box) { box.hidden = true; const b = box.closest(".item").querySelector('button[data-v="' + box.dataset.v + '"]'); if (b) b.focus(); }
+function sendReply(box) {
+  const text = box.querySelector("textarea").value.trim();
+  if (box.dataset.v === "reply" && !text) return toast("Write a reply first");
+  box.hidden = true; decide(box.dataset.v, text);
+}
+
+function diffSummary(text) {   // [{file, add, del}] from a unified diff
+  const files = []; let cur = null;
+  for (const line of text.split("\n")) {
+    const f = line.match(/^diff --git a\/(.*) b\/(.*)$/);
+    if (f) { cur = {file: f[2], add: 0, del: 0}; files.push(cur); }
+    else if (cur && line[0] === "+" && !line.startsWith("+++")) cur.add++;
+    else if (cur && line[0] === "-" && !line.startsWith("---")) cur.del++;
+  }
+  return files;
+}
+function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
+
+function row(o, n, text, c) { const d = el("div", "dl" + (c ? " " + c : "")); d.append(el("span", "ln", String(o)), el("span", "ln", String(n)), el("span", "code", text)); return d; }
+
+function showDiff(text, body) {   // one fold per file, old and new line numbers, long lines wrap
+  const files = diffSummary(text);
+  body.append(el("p", "muted", files.length ? files.length + (files.length === 1 ? " file changed" : " files changed") : "No changes on this branch."));
+  const cap = 4000; let shown = 0, box = null, inHunk = false, a = 0, b = 0, n = 0;
+  for (const line of text.split("\n")) {
+    if (/^diff --git a\/.* b\/.*$/.test(line)) {
+      const f = files[n++]; inHunk = false;
+      box = el("details", "dfile"); box.open = files.length <= 5 || n === 1;
+      const sum = el("summary"); sum.append(el("span", "add", "+" + f.add), el("span", "del", "−" + f.del), f.file);
+      box.append(sum); body.append(box); continue;
+    }
+    if (!box) continue;
+    const h = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+    if (!h && !inHunk) { if (line.startsWith("Binary")) box.append(row("", "", line, "hunk")); continue; }   // file headers
+    if (++shown > cap) continue;
+    if (h) { inHunk = true; a = +h[1]; b = +h[2]; box.append(row("", "", line, "hunk")); }
+    else if (line[0] === "+") box.append(row("", b++, line.slice(1), "add"));
+    else if (line[0] === "-") box.append(row(a++, "", line.slice(1), "del"));
+    else if (line[0] === " ") box.append(row(a++, b++, line.slice(1), ""));
+    else if (line) box.append(row("", "", line, "hunk"));
+  }
+  if (shown > cap) body.append(el("p", "muted", "… " + (shown - cap) + " more lines not shown"));
+}
+
+async function openEvidence(b) {   // in a dialog on this page: nothing for a popup blocker to stop
+  const body = $("vbody");
+  try {
+    body.replaceChildren(); $("vtitle").textContent = b.dataset.name || "Evidence";
+    if (b.dataset.diff) showDiff(await api(b.dataset.diff), body);
+    else {
+      const r = await fetch(b.dataset.ev, {headers: {"X-AK-Token": KEY}});
+      if (!r.ok) throw new Error(r.status);
+      const kind = b.dataset.kind;
+      if (kind === "image" || kind === "video") {
+        const n = el(kind === "image" ? "img" : "video"); n.src = URL.createObjectURL(await r.blob());
+        if (kind === "video") n.controls = true; else n.alt = b.dataset.name || "";
+        body.append(n);
+      } else body.append(el("pre", "", (await r.text()).slice(0, 400000)));
+    }
+    $("viewer").showModal();
+  } catch (e) { toast("could not open: " + e.message); }
+}
+
+$("queue").addEventListener("click", (e) => {
+  const li = e.target.closest(".item"); if (!li) return;
+  if (+li.dataset.i !== sel) mark(+li.dataset.i);
+  const ev = e.target.closest("button[data-ev], button[data-diff]");
+  if (ev) return openEvidence(ev);
+  const act = e.target.closest("button[data-act]");
+  if (act) return act.dataset.act === "send" ? sendReply(act.closest(".reply")) : closeReply(act.closest(".reply"));
+  const b = e.target.closest("button[data-v]");
+  if (b) b.dataset.v === "approve" ? decide("approve") : openReply(b.dataset.v);
+});
+$("queue").addEventListener("keydown", (e) => {
+  if (e.target.tagName !== "TEXTAREA") return;
+  const box = e.target.closest(".reply");
+  if (e.key === "Escape") { e.preventDefault(); closeReply(box); }
+  else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendReply(box); }   // plain Enter is a new line
+});
+$("undo").addEventListener("click", undo);
+$("notify").addEventListener("click", () => { Notification.requestPermission().then(notifyButton); });
+$("bproj").addEventListener("change", () => {
+  boardKey = $("bproj").value; boardDrawn = "";
+  try { sessionStorage.setItem("ak-board", boardKey); } catch (e) {}
+  refreshBoard();
+});
+$("vclose").addEventListener("click", () => $("viewer").close());
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "TEXTAREA" || e.metaKey || e.ctrlKey || e.altKey || $("viewer").open) return;
+  const k = e.key;
+  if (k === "j") select(sel + 1);
+  else if (k === "k") select(sel - 1);
+  else if (k === "a") {   // one key never approves: it moves to the button, Enter confirms, and Undo follows
+    const b = document.querySelector('#queue .item.sel button[data-v="approve"]');
+    if (b) { b.focus(); toast("Press Enter to approve"); } else toast("Only a review can be approved");
+  }
+  else if (k === "x") { e.preventDefault(); openReply("reject"); }
+  else if (k === "r") { e.preventDefault(); openReply("reply"); }
+  else if (k === "o") { const b = document.querySelector("#queue .item.sel button[data-ev], #queue .item.sel button[data-diff]"); if (b) openEvidence(b); }
+  else if (k === "?") $("help").classList.toggle("open");
+});
+window.addEventListener("pagehide", () => flush(true));   // leaving the page sends what was held
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+notifyButton();
+refresh();
+let ticks = 0;   // a tab nobody looks at asks nothing, unless it may notify: then every 30 seconds
+setInterval(() => { ticks++; if (!document.hidden || (notifyOn() && ticks % 6 === 0)) refresh(); }, POLL_MS);
+setInterval(stamp, 1000);
+</script>
+</body>
+</html>

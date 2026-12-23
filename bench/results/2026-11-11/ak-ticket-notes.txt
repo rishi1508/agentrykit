@@ -1,0 +1,19 @@
+  2026-11-11T14:18 ak: ak merge: merged T-1 -> main @ 25f499fad (gate 0s)
+  2026-11-11T14:18 bench-fix-1 Developer · T-1: status in-progress -> review
+  2026-11-11T14:18 bench-fix-1 Developer · T-1: Fixed ledger.between (< -> <= on end). Regression test test_between_includes_both_ends fails before, passes after; make test 12/12 green. Merged to mai
+  2026-11-11T14:22 ak: ak merge: merged T-1 -> main @ 1a9839548 (gate 0s)
+  2026-11-11T14:22 bench-feat-2 Developer · T-1: status in-progress -> review
+  2026-11-11T14:22 bench-feat-2 Developer · T-1: Merged to main @ 1a9839548. tally budget CAT AMT / list, report.over_budget, OVER lines in report (budget keys alias-resolved). Tests: over_budget und
+  2026-11-11T14:19 ak: ak merge: merged T-1 -> main @ cba422382 (gate 0s)
+  2026-11-11T14:19 bench-fix-2 Developer · T-1: status in-progress -> review
+  2026-11-11T14:19 bench-fix-2 Developer · T-1: Merged cba4222: parse_amount accepts western/Indian comma grouping + one leading '+'; tests for all accepted/rejected forms; make test green (12 tests)
+  2026-11-11T14:22 ak: ak merge: merged T-1 -> main @ be135e865 (gate 0s)
+  2026-11-11T14:22 bench-refactor Developer · T-1: status in-progress -> review
+  2026-11-11T14:22 bench-refactor Developer · T-1: Merged to main @ be135e865. Added tally/store.py (read_json/write_json), used in ledger.py and categories.py (no json/os left), tests/test_store.py 
+  2026-11-11T14:24 ak: ak merge: merged T-1 -> main @ 978cac353 (gate 0s)
+  2026-11-11T14:24 bench-tests Developer · T-1: status in-progress -> review
+  2026-11-11T14:24 bench-tests Developer · T-1: Added tests/test_recurring.py (26 tests: monthly incl. day 31/leap Feb, last, every w/ anchor before/after/none, empty/invalid, due_total). make test g
+  2026-11-11T14:20 ak: ak merge: merged T-1 -> main @ ec336c256 (gate 0s)
+  2026-11-11T14:20 bench-feat-1 Developer · T-1: FINDING (not fixed, out of scope): ledger.between docstring says both ends inclusive but code uses day < end, so the last day of the month (e.g. Nov 3
+  2026-11-11T14:20 bench-feat-1 Developer · T-1: status in-progress -> review
+  2026-11-11T14:20 bench-feat-1 Developer · T-1: Merged ec336c256. export + --out + README; 2 new tests (stdout w/ comma+quote note, --out); make test 13 OK.

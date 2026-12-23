@@ -1,0 +1,100 @@
+AgentryKit settings: saved at once, in use within a minute
+ Roles
+Role instructions
+ Models and effort
+ Caps
+ Gate command
+ Team and schedule
+ Claude login
+ Budget
+ Watchdogs
+ Everything else
+ Plugins
+ This project
+ Home (all projects)
+Turn roles on or off, or make a new one
+↑↓ move · Enter open · q quit
+ Roles
+ Role instructions
+What each role is told: add a preference, edit, reset, diff
+ Role instructions
+ Models and effort
+Default model and effort, and each role's own
+ Models and effort
+ Caps
+Ceilings on chats, heavy jobs and sub-agents; usage pacing and memory decide how many run
+ Caps
+ Gate command
+ommands the kit runs; the gate must pass before a merge lands
+ Gate command
+ Team and schedule
+Start or stop the team, digest window, quiet hours, web page
+ Team and schedule
+ Claude login
+The login the chats run on, its status and usage limits; pause it
+ Claude login
+ Budget
+oken budget, checked by ak doctor
+ Budget
+ Watchdogs
+Memory, disk, runaway test browsers, site watch, crash recovery, idle work, usage
+ Watchdogs
+ Everything else
+Approvals, top chat, schedule, launch, guard, merge, watch and the rest
+ Everything else
+ Plugins
+Each plugin's own settings and commands
+Plugins
+ office      2 settings
+Test
+ with settings, a table and its own commands. (Enter: its settings and commands)
+change · d default · ← back · q quit
+ › office
+lights.enabled         false  (default)
+lights.start
+00:30  (default)
+ desk
+2 entries
+ Run: ak office status
+ Run: ak office close   <entry>
+Lights on in the evening · office plugin
+ lights.enabled         false  (default)
+ lights.start           00:30  (default)
+When they go on (HH:MM)
+office:lights.start: 00:30
+0
+1
+:
+1
+5
+1:15
+lights.start = 01:15 (office)
+ lights.enabled         false  (default)
+ lights.start           01:15
+Lights on in the evening · office plugin
+ lights.enabled         false  (default)
+ lights.start           01:15
+When they go on (HH:MM)
+ lights.start           01:15
+ desk                   2 entries
+the desks · edit: ak plugin config office path
+ desk
+2 entries
+ Run: ak office status
+desks and lights
+$ ak office status
+office: status
+(Enter: back to settings)
+q
+Plugins › office
+lights.enabled
+false  (default)
+ lights.start
+01:15
+ desk
+2 entries
+ Run: ak office status
+Run: ak office close   <entry>
+desks and lights
+ran ak office status
+↑↓ move · Enter change · d default · ← back · q quit

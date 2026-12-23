@@ -1,0 +1,13 @@
+# ak init --from owner.toml : a non-technical owner who talks only to the assistant.
+roles = ["assistant", "lead", "developer", "reviewer", "qa"]
+
+[project]
+user_type = "owner"
+name = "acme-app"
+owner = "Alex"
+
+[report]
+style = "short"
+
+[schedule]
+quiet_hours = "21:00-08:00"

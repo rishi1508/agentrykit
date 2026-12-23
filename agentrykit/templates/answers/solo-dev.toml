@@ -1,0 +1,8 @@
+# ak init --from solo-dev.toml : one developer; agents build, your Assistant chat (or you) reviews.
+# Any config key may appear here (it is a partial config.toml); `roles` picks the enabled roles.
+roles = ["assistant", "developer", "reviewer"]
+
+[project]
+user_type = "solo"
+name = "acme-app"
+owner = "me"

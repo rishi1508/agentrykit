@@ -1,0 +1,29 @@
+[plugin]
+name = "sample"
+version = "0.1.0"
+api = 1
+requires_kit = ">=0.1.0"
+module = "sample_plugin"
+summary = "Test plugin that uses every hook and does nothing harmful."
+private = false
+
+[hooks]
+cap_bonus = true
+duties = ["refresh"]
+command = true
+config = true
+doctor = true
+
+[runs]
+external_commands = false
+network = false
+writes_outside_state = []
+
+[[guard.deny]]
+pattern = '\bak\s+sample\s+arm\b'
+why = "sample's switch is for the human"
+
+[[guard.allow]]
+relaxes = "messages"
+pattern = '^gh issue comment \d+ --body-file \S+$'
+why = "posts the nightly summary on the tracking issue"

@@ -1,0 +1,19 @@
+Marks
+  ▲ blocked: needs an answer
+  ◆ review: check it
+  ● in progress
+  ○ queued
+  – parked
+  ✓ done
+
+Keys
+  ↑ ↓  move (also j k)
+  Enter  open the ticket
+  a  answer (blocked ticket)
+  r  review: diff, approve
+  s  settings
+  q  close this pane
+
+Closed? `ak cockpit` reopens it
+
+Esc back

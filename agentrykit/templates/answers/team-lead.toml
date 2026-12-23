@@ -1,0 +1,13 @@
+# ak init --from team-lead.toml : a lead setting the team up for several people.
+roles = ["lead", "developer", "reviewer", "qa", "ops"]
+
+[project]
+user_type = "lead"
+name = "acme-app"
+owner = "the team lead"
+
+[commands]
+release = "make release"      # only the lead, only on the owner's word
+
+# Per-role settings cannot sit beside the `roles` list in TOML; set them after init:
+#   ak config set roles.developer.cap 3

@@ -1,0 +1,23 @@
+#!/bin/sh
+# The install test's `claude`: no model, no network, no account. Answers the questions `ak doctor` and `ak up` ask
+# (version, flags, signed in) and, started as the worker of `ak do`, does the ticket's job: it writes
+# done-<ticket>.txt in its worktree, commits it and runs `ak retire`.
+case "$1" in
+  --version) echo "2.1.0 (stub)"; exit 0 ;;
+  --help) echo "  --agent --effort --autocompact --strict-mcp-config --mcp-config --setting-sources --disable-slash-commands"; exit 0 ;;
+  auth) echo '{"loggedIn": true, "subscriptionType": "stub"}'; exit 0 ;;
+  -p) echo '{"result":"ok","usage":{"input_tokens":1,"output_tokens":1}}'; exit 0 ;;
+esac
+if [ "${AGENTRYKIT_ROLE:-}" = main ]; then     # Home's chat: stay up, as a chat does
+  echo "stub Home chat"
+  while :; do sleep 1; done
+fi
+if [ -n "${AGENTRYKIT_ONESHOT:-}" ]; then
+  echo "stub worker for ${AGENTRYKIT_TICKET:-?} in $(pwd)"
+  f="done-${AGENTRYKIT_TICKET:-x}.txt"
+  printf 'ok\n' > "$f"
+  git add "$f"
+  git -c user.name=stub -c user.email=stub@example.invalid commit -q -m "stub worker: add $f (${AGENTRYKIT_TICKET:-})"
+  ak retire && while :; do sleep 1; done   # stays a `claude` process until ak retire stops it
+fi
+exit 0

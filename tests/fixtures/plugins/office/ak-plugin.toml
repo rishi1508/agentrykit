@@ -1,0 +1,17 @@
+[plugin]
+name = "office"
+version = "0.1.0"
+api = 1
+requires_kit = ">=0.1.0"
+module = "office_plugin"
+summary = "Test plugin with settings, a table and its own commands."
+private = false
+
+[hooks]
+command = true
+config = true
+
+[runs]
+external_commands = false
+network = false
+writes_outside_state = []

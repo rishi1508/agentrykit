@@ -1,0 +1,15 @@
+[plugin]
+name = "slow"
+version = "0.1.0"
+api = 1
+requires_kit = ">=0.1.0"
+module = "slow_plugin"
+summary = "Test plugin whose cap bonus is too slow."
+
+[hooks]
+cap_bonus = true
+
+[runs]
+external_commands = false
+network = false
+writes_outside_state = []

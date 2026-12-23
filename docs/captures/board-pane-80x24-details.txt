@@ -1,0 +1,14 @@
+Asks: Stripe or Razorpay for India? default: Razorpay
+
+T-3 [blocked] P1 Payments: pick a provider for India
+role: developer owner: - model: role default
+created 09:58 updated 09:58
+
+WAITING FOR THE OWNER (web decision queue)
+
+NOTES:
+09:58 you: added (new)
+09:58 you: status new -> blocked
+09:58 you: asks the owner
+09:58 you: Stripe or Razorpay for India? default: Razorpay
+a answer · ↑↓ scroll · Esc back

@@ -1,0 +1,158 @@
+diff --git a/tests/test_recurring.py b/tests/test_recurring.py
+new file mode 100644
+index 0000000..70064af
+--- /dev/null
++++ b/tests/test_recurring.py
+@@ -0,0 +1,152 @@
++import datetime as dt
++import unittest
++
++from tally.recurring import Rule, due_total, occurrences
++
++D = dt.date
++
++
++class MonthlyTest(unittest.TestCase):
++    def test_simple_day(self):
++        r = Rule("rent", -100000, "monthly", day=1)
++        self.assertEqual(occurrences(r, D(2026, 1, 1), D(2026, 3, 31)),
++                         [D(2026, 1, 1), D(2026, 2, 1), D(2026, 3, 1)])
++
++    def test_day_31_clamped_in_short_months(self):
++        r = Rule("x", 1, "monthly", day=31)
++        self.assertEqual(occurrences(r, D(2026, 1, 1), D(2026, 6, 30)), [
++            D(2026, 1, 31), D(2026, 2, 28), D(2026, 3, 31),
++            D(2026, 4, 30), D(2026, 5, 31), D(2026, 6, 30),
++        ])
++
++    def test_february_leap_year(self):
++        r = Rule("x", 1, "monthly", day=31)
++        self.assertEqual(occurrences(r, D(2024, 2, 1), D(2024, 2, 29)), [D(2024, 2, 29)])
++        r = Rule("x", 1, "monthly", day=30)
++        self.assertEqual(occurrences(r, D(2024, 2, 1), D(2024, 2, 29)), [D(2024, 2, 29)])
++        r = Rule("x", 1, "monthly", day=29)
++        self.assertEqual(occurrences(r, D(2023, 2, 1), D(2023, 2, 28)), [D(2023, 2, 28)])
++
++    def test_range_bounds_inclusive_and_partial_months(self):
++        r = Rule("x", 1, "monthly", day=15)
++        self.assertEqual(occurrences(r, D(2026, 1, 15), D(2026, 2, 15)),
++                         [D(2026, 1, 15), D(2026, 2, 15)])
++        self.assertEqual(occurrences(r, D(2026, 1, 16), D(2026, 2, 14)), [])
++
++    def test_across_year_boundary(self):
++        r = Rule("x", 1, "monthly", day=10)
++        self.assertEqual(occurrences(r, D(2025, 11, 1), D(2026, 2, 28)),
++                         [D(2025, 11, 10), D(2025, 12, 10), D(2026, 1, 10), D(2026, 2, 10)])
++
++
++class LastTest(unittest.TestCase):
++    def test_last_day_each_month(self):
++        r = Rule("salary", 1, "last")
++        self.assertEqual(occurrences(r, D(2026, 1, 1), D(2026, 4, 30)),
++                         [D(2026, 1, 31), D(2026, 2, 28), D(2026, 3, 31), D(2026, 4, 30)])
++
++    def test_last_february_leap_year(self):
++        r = Rule("salary", 1, "last")
++        self.assertEqual(occurrences(r, D(2024, 2, 1), D(2024, 2, 29)), [D(2024, 2, 29)])
++        self.assertEqual(occurrences(r, D(2023, 2, 1), D(2023, 2, 28)), [D(2023, 2, 28)])
++
++    def test_last_ignores_day_field(self):
++        r = Rule("salary", 1, "last", day=5)
++        self.assertEqual(occurrences(r, D(2026, 6, 1), D(2026, 6, 30)), [D(2026, 6, 30)])
++
++    def test_last_excluded_when_range_ends_before_it(self):
++        r = Rule("salary", 1, "last")
++        self.assertEqual(occurrences(r, D(2026, 1, 1), D(2026, 1, 30)), [])
++
++
++class EveryTest(unittest.TestCase):
++    def test_anchor_equals_range_start(self):
++        r = Rule("sub", 1, "every", days=10, start=D(2026, 1, 1))
++        self.assertEqual(occurrences(r, D(2026, 1, 1), D(2026, 1, 31)),
++                         [D(2026, 1, 1), D(2026, 1, 11), D(2026, 1, 21), D(2026, 1, 31)])
++
++    def test_anchor_before_range_start_on_cadence(self):
++        r = Rule("sub", 1, "every", days=10, start=D(2026, 1, 1))
++        self.assertEqual(occurrences(r, D(2026, 1, 21), D(2026, 2, 10)),
++                         [D(2026, 1, 21), D(2026, 1, 31), D(2026, 2, 10)])
++
++    def test_anchor_before_range_start_off_cadence(self):
++        r = Rule("sub", 1, "every", days=10, start=D(2026, 1, 1))
++        self.assertEqual(occurrences(r, D(2026, 1, 15), D(2026, 2, 5)),
++                         [D(2026, 1, 21), D(2026, 1, 31)])
++
++    def test_anchor_long_before_range(self):
++        r = Rule("sub", 1, "every", days=30, start=D(2020, 1, 1))
++        got = occurrences(r, D(2026, 1, 1), D(2026, 6, 30))
++        self.assertTrue(got)
++        self.assertGreaterEqual(got[0], D(2026, 1, 1))
++        self.assertLess(got[0], D(2026, 1, 1) + dt.timedelta(days=30))
++        self.assertEqual((got[0] - D(2020, 1, 1)).days % 30, 0)
++        self.assertTrue(all((b - a).days == 30 for a, b in zip(got, got[1:])))
++        self.assertLessEqual(got[-1], D(2026, 6, 30))
++
++    def test_anchor_after_range_start_inside_range(self):
++        r = Rule("sub", 1, "every", days=7, start=D(2026, 1, 10))
++        self.assertEqual(occurrences(r, D(2026, 1, 1), D(2026, 1, 31)),
++                         [D(2026, 1, 10), D(2026, 1, 17), D(2026, 1, 24), D(2026, 1, 31)])
++
++    def test_anchor_after_range_end(self):
++        r = Rule("sub", 1, "every", days=7, start=D(2026, 2, 1))
++        self.assertEqual(occurrences(r, D(2026, 1, 1), D(2026, 1, 31)), [])
++
++    def test_no_anchor_starts_at_range_start(self):
++        r = Rule("sub", 1, "every", days=30)
++        self.assertEqual(occurrences(r, D(2026, 1, 5), D(2026, 3, 10)),
++                         [D(2026, 1, 5), D(2026, 2, 4), D(2026, 3, 6)])
++
++    def test_every_one_day(self):
++        r = Rule("x", 1, "every", days=1, start=D(2026, 1, 1))
++        self.assertEqual(len(occurrences(r, D(2026, 1, 1), D(2026, 1, 10))), 10)
++
++
++class EmptyAndInvalidTest(unittest.TestCase):
++    def test_end_before_start_is_empty_for_all_kinds(self):
++        for r in (Rule("x", 1, "monthly"), Rule("x", 1, "last"), Rule("x", 1, "every")):
++            self.assertEqual(occurrences(r, D(2026, 2, 1), D(2026, 1, 1)), [], r.kind)
++
++    def test_single_day_range(self):
++        self.assertEqual(occurrences(Rule("x", 1, "monthly", day=5), D(2026, 3, 5), D(2026, 3, 5)),
++                         [D(2026, 3, 5)])
++        self.assertEqual(occurrences(Rule("x", 1, "monthly", day=5), D(2026, 3, 6), D(2026, 3, 6)), [])
++
++    def test_unknown_kind(self):
++        with self.assertRaises(ValueError):
++            occurrences(Rule("x", 1, "weekly"), D(2026, 1, 1), D(2026, 1, 31))
++
++    def test_every_non_positive_days(self):
++        for days in (0, -3):
++            with self.assertRaises(ValueError):
++                occurrences(Rule("x", 1, "every", days=days), D(2026, 1, 1), D(2026, 1, 31))
++
++
++class DueTotalTest(unittest.TestCase):
++    def test_empty_rules(self):
++        self.assertEqual(due_total([], D(2026, 1, 1), D(2026, 12, 31)), 0)
++
++    def test_sums_amount_times_count(self):
++        rules = [
++            Rule("rent", -100000, "monthly", day=1),
++            Rule("salary", 300000, "last"),
++            Rule("sub", -500, "every", days=10, start=D(2026, 1, 1)),
++        ]
++        # Jan 2026: rent x1, salary x1, sub on 1/11/21/31 x4
++        self.assertEqual(due_total(rules, D(2026, 1, 1), D(2026, 1, 31)),
++                         -100000 + 300000 - 500 * 4)
++
++    def test_no_occurrences_is_zero(self):
++        self.assertEqual(due_total([Rule("x", 100, "monthly", day=20)], D(2026, 1, 1), D(2026, 1, 10)), 0)
++
++    def test_empty_range(self):
++        self.assertEqual(due_total([Rule("x", 100, "last")], D(2026, 2, 1), D(2026, 1, 1)), 0)
++
++    def test_multi_month_count(self):
++        self.assertEqual(due_total([Rule("x", 7, "monthly", day=31)], D(2026, 1, 1), D(2026, 12, 31)), 7 * 12)
++
++
++if __name__ == "__main__":
++    unittest.main()

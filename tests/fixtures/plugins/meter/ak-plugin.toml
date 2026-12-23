@@ -1,0 +1,17 @@
+[plugin]
+name = "meter"
+version = "0.1.0"
+api = 1
+requires_kit = ">=0.1.0"
+module = "meter_plugin"
+summary = "Test plugin that reports usage windows."
+private = false
+
+[hooks]
+usage = true
+config = true
+
+[runs]
+external_commands = false
+network = false
+writes_outside_state = []

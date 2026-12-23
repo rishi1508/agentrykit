@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentrykit"
+version = "0.2.0"
+description = "A local, shareable kit for running a team of Claude Code agents on one repo: board, dispatch, worktrees, gate, lead."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["claude-code", "agents", "tmux", "git-worktree", "automation"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development",
+]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.scripts]
+agentrykit = "agentrykit.cli:main"
+ak = "agentrykit.cli:main"
+
+[tool.setuptools]
+# roles/ and templates/ hold data only; naming them keeps setuptools from guessing
+packages = ["agentrykit", "agentrykit.importers", "agentrykit.roles", "agentrykit.templates", "agentrykit.templates.answers"]
+
+[tool.setuptools.package-data]
+agentrykit = ["roles/*.md", "templates/*", "templates/*/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

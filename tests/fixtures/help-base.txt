@@ -1,0 +1,83 @@
+usage: ak [-h] [--version] [--47] <command> ...
+
+AgentryKit: a team of Claude Code agents on one repo.
+
+Start and stop:
+  init         set this repo up in seconds (asks at most two questions; --yes
+               asks none)
+  up           start the team: cockpit (lead + board), watcher, dispatch; then
+               attach
+  down         stop the team: close the cockpit and stop the watcher
+  stop         stop the team and start nothing new (--all: every project and
+               Home)
+  resume       undo `ak stop`: chats may start again
+  status       the team at a glance: cockpit, workers, board counts, watcher
+  summary      what ran while you were away: needs you, waiting for review,
+               finished
+  home         the main chat over every project + their status (also bare `ak`
+               in ~)
+  do           one task, no setup: a worker in a worktree, then the diff and a
+               y/N merge
+
+Tickets:
+  add          add a ticket, print its id
+  list         list tickets (done hidden unless --all)
+  show         show one ticket
+  set          change status/fields, append a note or checkpoint
+  answer       answer a blocked ticket: ak answer T-4 "…" (no ticket: what needs
+               you)
+  review       check a finished ticket: its diff, then approve, reject or reply
+  requeue      put a ticket back in the queue (clears owner)
+  take         take a ticket over yourself: dispatch will not requeue it or
+               start an agent on it
+  release      give a taken ticket back to the queue
+  board        tickets: add, list, show, set, attach, requeue, take, release,
+               claim, next, archive, sync
+  attach       talk to a worker: open its window, or follow / reopen its
+               headless chat
+  channel      the team's message log: post, read, search, import (the cockpit's
+               m key)
+
+Merge and review:
+  merge        gate and fast-forward a ticket (or a train) onto main, locally
+  freeze       stop or reopen merges: on|off|status|allow|disallow
+  push-branch  push a ticket's branch to the remote (strict tier: through akd)
+  deploy       run commands.deploy or commands.release on the gated main
+  wt           per-ticket git worktrees (new, rm, list, prune)
+  tokens       token usage and estimated $; `report`: cost per ticket, cycle
+               time, failure rate
+
+Set up:
+  setup        first run: check the tools, ask two names, list add-ons
+  config       read or change .agentrykit/config.toml
+  share        write AGENTRYKIT.md: the setup your team shares (commit it;
+               .agentrykit/ stays local)
+  settings     change any setting from a menu (the cockpit's s key); `guide` =
+               the top chat's map
+  profile      your preferences for every project
+               (~/.config/agentrykit/profile.toml)
+  lead         a role's own chat: restart it, or make an older chat the role's
+               own
+  projects     every AgentryKit project on this machine: list, add, remove,
+               rename, priority, pause
+  roles        list, tune and create role briefs (docs/ROLES.md)
+  rules        the project's rules: list, show, import (cockpit key L)
+  trust        approve the commands this repo's config runs (gate, worktree
+               setup, ...)
+  strict       the strict tier: agents run as their own Unix user (needs sudo
+               once)
+  doctor       check tools, config, guard and the worker token budget
+  detect       show what `ak init` would detect, with sources
+  self-update  update AgentryKit from its own git upstream (fast-forward only)
+  uninstall    remove the guard, generated agents and our git exclude (--purge:
+               config + state too)
+  akd          the owner broker agents ask through (strict tier)
+  import       bring another tool's board in (copy-in, never move): board,
+               verify
+  export       write the board back in an imported tool's format: board
+
+Run by the agents themselves (each has --help): dispatch, launch, retire,
+cockpit, statustab, usage, slot, guard, watch, watchdog, reap, sweep, tools,
+pane-died
+
+ak <command> --help shows one command's options.

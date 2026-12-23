@@ -1,0 +1,8 @@
+T-1  queued       P1  developer  -                     Exploratory test of the new checkout on mobile, tablet and the deskto…
+T-2  in-progress  P1  developer  shop Developer · T-2  Add a /health endpoint that reports version and uptime
+T-3  blocked      P1  developer  -                     Payments: pick a provider for India
+T-4  review       P1  developer  -                     Dark mode for the settings and profile screens
+T-5  queued       P1  developer  -                     हिन्दी में भुगतान की रसीद: सभी स्क्रीन पर ताज़ा पाठ और सही तारीख़ दिखाएँ
+T-6  queued       P1  developer  -                     日本語のタイトルがターミナルの幅で正しく切れること
+T-7  parked       P1  developer  -                     Weekly digest email red
+T-8  in-progress  P1  developer  shop Developer · T-8  Retry failed uploads

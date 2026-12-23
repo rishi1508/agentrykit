@@ -1,0 +1,149 @@
+diff --git a/tally/budgets.py b/tally/budgets.py
+new file mode 100644
+index 0000000..ead60ec
+--- /dev/null
++++ b/tally/budgets.py
+@@ -0,0 +1,25 @@
++"""Monthly budgets per category, stored as positive cents in budgets.json."""
++from __future__ import annotations
++
++import json
++import os
++from pathlib import Path
++
++
++def load_budgets(home: Path) -> dict[str, int]:
++    p = home / "budgets.json"
++    if not p.exists():
++        return {}
++    with open(p) as f:
++        return json.load(f)
++
++
++def set_budget(home: Path, category: str, cents: int) -> None:
++    budgets = load_budgets(home)
++    budgets[category.strip().lower()] = cents
++    home.mkdir(parents=True, exist_ok=True)
++    p = home / "budgets.json"
++    tmp = p.with_suffix(".tmp")
++    with open(tmp, "w") as f:
++        json.dump(budgets, f, indent=1, sort_keys=True)
++    os.replace(tmp, p)
+diff --git a/tally/cli.py b/tally/cli.py
+index 72ed982..ecbabff 100644
+--- a/tally/cli.py
++++ b/tally/cli.py
+@@ -7,7 +7,7 @@ import os
+ import sys
+ from pathlib import Path
+ 
+-from tally import categories, ledger, report
++from tally import budgets, categories, ledger, report
+ from tally.money import format_amount, parse_amount
+ 
+ 
+@@ -32,10 +32,16 @@ def cmd_report(a) -> int:
+     y, m = (int(x) for x in a.month.split("-"))
+     start, end = report.month_bounds(y, m)
+     entries = ledger.between(ledger.load_entries(home()), start, end)
+-    s = report.monthly_summary(entries, categories.load_aliases(home()))
++    aliases = categories.load_aliases(home())
++    s = report.monthly_summary(entries, aliases)
+     print(f"{a.month}: spend {format_amount(s['spend'])}  income {format_amount(s['income'])}  net {format_amount(s['net'])}")
+     for cat, total in sorted(s["by_category"].items(), key=lambda kv: kv[1]):
+         print(f"  {cat:<12} {format_amount(total):>10}")
++    limits: dict[str, int] = {}
++    for cat, cents in budgets.load_budgets(home()).items():
++        limits[categories.resolve(aliases, cat)] = cents
++    for cat, over in sorted(report.over_budget(s["by_category"], limits).items()):
++        print(f"OVER {cat} by {format_amount(over)}")
+     return 0
+ 
+ 
+@@ -53,6 +59,21 @@ def cmd_alias(a) -> int:
+     return 0
+ 
+ 
++def cmd_budget(a) -> int:
++    if a.category is None:
++        for cat, cents in sorted(budgets.load_budgets(home()).items()):
++            print(f"  {cat:<12} {format_amount(cents):>10}")
++        return 0
++    if a.amount is None:
++        raise ValueError("budget needs an amount")
++    cents = parse_amount(a.amount)
++    if cents <= 0:
++        raise ValueError("budget must be positive")
++    budgets.set_budget(home(), a.category, cents)
++    print(f"{a.category.strip().lower()} budget {format_amount(cents)}")
++    return 0
++
++
+ def main(argv: list[str] | None = None) -> int:
+     p = argparse.ArgumentParser(prog="tally")
+     sub = p.add_subparsers(dest="cmd", required=True)
+@@ -63,6 +84,8 @@ def main(argv: list[str] | None = None) -> int:
+     s = sub.add_parser("report"); s.add_argument("month"); s.set_defaults(fn=cmd_report)
+     s = sub.add_parser("rm"); s.add_argument("id", type=int); s.set_defaults(fn=cmd_rm)
+     s = sub.add_parser("alias"); s.add_argument("alias"); s.add_argument("target"); s.set_defaults(fn=cmd_alias)
++    s = sub.add_parser("budget"); s.add_argument("category", nargs="?"); s.add_argument("amount", nargs="?")
++    s.set_defaults(fn=cmd_budget)
+     a = p.parse_args(argv)
+     try:
+         return a.fn(a)
+diff --git a/tally/report.py b/tally/report.py
+index 2381371..3b61983 100644
+--- a/tally/report.py
++++ b/tally/report.py
+@@ -25,3 +25,9 @@ def monthly_summary(entries: list[Entry], aliases: dict[str, str] | None = None)
+     income = sum(e.amount for e in entries if e.amount > 0)
+     return {"spend": spend, "income": income, "net": spend + income,
+             "by_category": totals_by_category([e for e in entries if e.amount < 0], aliases)}
++
++
++def over_budget(by_category: dict[str, int], budgets: dict[str, int]) -> dict[str, int]:
++    """Categories whose spend (negative cents) exceeds the budget -> overspend in positive cents."""
++    return {c: -total - budgets[c] for c, total in by_category.items()
++            if c in budgets and -total > budgets[c]}
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+index 68627bf..ec21a6a 100644
+--- a/tests/test_cli.py
++++ b/tests/test_cli.py
+@@ -40,3 +40,15 @@ class CliTest(unittest.TestCase):
+ 
+     def test_rm_missing(self):
+         self.assertEqual(run("rm", "9")[0], 1)
++
++    def test_budget_and_over_report(self):
++        code, out, _ = run("budget", "Food", "300")
++        self.assertEqual(code, 0)
++        self.assertIn("food", run("budget")[1])
++        run("alias", "groceries", "food")
++        run("add", "-200", "groceries", "--day", "2026-11-03")
++        run("add", "-150", "food", "--day", "2026-11-04")
++        code, out, _ = run("report", "2026-11")
++        self.assertIn("OVER food by 50.00", out)
++        run("budget", "food", "350")
++        self.assertNotIn("OVER", run("report", "2026-11")[1])
+diff --git a/tests/test_report.py b/tests/test_report.py
+index 1efa28f..77d92b5 100644
+--- a/tests/test_report.py
++++ b/tests/test_report.py
+@@ -2,7 +2,7 @@ import datetime as dt
+ import unittest
+ 
+ from tally.models import Entry
+-from tally.report import month_bounds, monthly_summary
++from tally.report import month_bounds, monthly_summary, over_budget
+ 
+ D = dt.date
+ 
+@@ -20,3 +20,8 @@ class ReportTest(unittest.TestCase):
+         self.assertEqual(s["income"], 10000)
+         self.assertEqual(s["net"], 9200)
+         self.assertEqual(s["by_category"], {"food": -800})
++
++    def test_over_budget(self):
++        by_cat = {"food": -35000, "rent": -50000, "fun": -1000, "misc": -500}
++        budgets = {"food": 30000, "rent": 50000, "fun": 2000}
++        self.assertEqual(over_budget(by_cat, budgets), {"food": 5000})

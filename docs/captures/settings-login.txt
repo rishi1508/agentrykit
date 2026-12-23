@@ -1,0 +1,95 @@
+AgentryKit settings: saved at once, in use within a minute
+ Roles
+Role instructions
+ Models and effort
+ Caps
+ Gate command
+ Team and schedule
+ Claude login
+ Budget
+ Watchdogs
+ Everything else
+ Plugins
+ This project
+ Home (all projects)
+Turn roles on or off, or make a new one
+↑↓ move · Enter open · q quit
+ Roles
+ Role instructions
+What each role is told: add a preference, edit, reset, diff
+ Role instructions
+ Models and effort
+Default model and effort, and each role's own
+ Models and effort
+ Caps
+Ceilings on chats, heavy jobs and sub-agents; usage pacing and memory decide how many run
+ Caps
+ Gate command
+ommands the kit runs; the gate must pass before a merge lands
+ Gate command
+ Team and schedule
+Start or stop the team, digest window, quiet hours, web page
+ Team and schedule
+ Claude login
+The login the chats run on, its status and usage limits; pause it
+Claude login
+ Config dir                /home/you/.claude-agents
+ead every min
+12  (default)
+ Retry min
+15  (default)
+ Stale min
+30  (default)
+ All busy pct
+80  (default)
+ Room hold min
+5  (default)
+ Priority hold min         10  (default)
+rowser signins
+[]  (default)
+ Max 5h pct
+90  (default)
+ /home/you/.claude-agents  ready
+Claude config dir the agents' chats run on, e.g. ~/.claude; `ak setup` asks and writes it to your profile (empty =…
+change · d default · ← back · q quit
+ Config dir
+/home/you/.claude-agents
+ Read every min            12  (default)
+Re-read /usage (5 hours + week, with resets) this often, from the watcher and Home's ticker (0 = off: only the Status…
+ Read every min            12  (default)
+ Retry min                 15  (default)
+After a failed or refused read (busy page, no %), try again no sooner than this · usage.retry_min
+ Retry min
+15  (default)
+ Stale min                 30  (default)
+ reading older than this is marked stale on the Status tab and the bar, and is read again before anything is decided…
+ Stale min
+30  (default)
+ All busy pct              80  (default)
+Tell the top chat once when the login is at or over this % of its 5 hours, and once when it is back under (0 = off) ·
+ All busy pct
+80  (default)
+ Room hold min             5  (default)
+After that, 'has room again' is told only once the drop has held this many minutes, or a 5-hour window reset passed (0…
+ Room hold min             5  (default)
+ Priority hold min         10  (default)
+ higher-priority ticket blocked for a moment (waiting for a web sign-in, or its previous chat still closing) keeps it
+ Priority hold min         10  (default)
+ Browser signins           []  (default)
+Web sign-ins this project's --wait-browser tickets need (e.g. ["hub", "aws-sso"]): one not live holds the ticket and D
+ Browser signins           []  (default)
+ Max 5h pct                90  (default)
+No new chat while the login is at or over this % of its 5-hour window · dispatch.max_5h_pct
+ Max 5h pct
+90  (default)
+ /home/you/.claude-agents  ready
+Enter: pause or resume it; paused = no new chats on it
+
+ › /home/you/.claude-agents
+ Pause       ready
+Paused: dispatch starts nothing on it until you resume it
+Resume
+paused
+Chats may start on it again
+/home/you/.claude-agents: paused (no new chats on it)
+

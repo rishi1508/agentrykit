@@ -1,0 +1,13 @@
+Since Wed 21:58 (the last 12 h):
+Needs you (1):
+  T-3  Payments: pick a provider for India: Stripe or Razorpay for India? default: Razorpay
+Waiting for your review (1):
+  T-4  Dark mode for the settings and profile screens
+Still running (2):
+  T-2  Add a /health endpoint that reports version and uptime
+  T-8  Retry failed uploads
+Queued (3):
+  T-1  Exploratory test of the new checkout on mobile, tablet and the desktop site, with every payment method
+  T-5  हिन्दी में भुगतान की रसीद: सभी स्क्रीन पर ताज़ा पाठ और सही तारीख़ दिखाएँ
+  T-6  日本語のタイトルがターミナルの幅で正しく切れること
+Answer one: ak answer T-3 "<your answer>"

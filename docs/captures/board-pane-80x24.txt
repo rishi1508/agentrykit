@@ -1,0 +1,11 @@
+09:00 · 2 running · 3 queued
+2 need you: T-3 asks "Stripe or Razorpay for India? default: Razorpay" · T-4 to…
+▲ T-3 Payments: pick a provider for India                                     5m
+◆ T-4 Dark mode for the settings and profile screens                          5m
+●›T-2 Add a /health endpoint that reports version and uptime                  5m
+● T-8 Retry failed uploads                                                    5m
+○ T-1 Exploratory test of the new checkout on mobile, tablet and the deskto…  5m
+○ T-5 हिन्दी में भुगतान की रसीद: सभी स्क्रीन पर ताज़ा पाठ और सही तारीख़ दिखाएँ                        5m
+○ T-6 日本語のタイトルがターミナルの幅で正しく切れること                      5m
+– T-7 Weekly digest email red                                                 5m
+↑↓ move · Enter details · ? help · q close

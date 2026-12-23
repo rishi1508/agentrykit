@@ -1,0 +1,15 @@
+[plugin]
+name = "panelled"
+version = "0.1.0"
+api = 1
+requires_kit = ">=0.1.0"
+module = "panelled_plugin"
+summary = "Fixture: two cockpit panels, one that fails."
+
+[hooks]
+panel = true
+
+[runs]
+external_commands = false
+network = false
+writes_outside_state = []

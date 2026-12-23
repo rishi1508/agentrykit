@@ -1,0 +1,126 @@
+AgentryKit settings: saved at once, in use within a minute
+ Roles
+Role instructions
+ Models and effort
+ Caps
+ Gate command
+ Team and schedule
+ Claude login
+ Budget
+ Watchdogs
+ Everything else
+ Plugins
+ This project
+ Home (all projects)
+Turn roles on or off, or make a new one
+↑↓ move · Enter open · q quit
+ Roles
+ Role instructions
+What each role is told: add a preference, edit, reset, diff
+ Role instructions
+ Models and effort
+Default model and effort, and each role's own
+ Models and effort
+ Caps
+Ceilings on chats, heavy jobs and sub-agents; usage pacing and memory decide how many run
+ Caps
+ Gate command
+ommands the kit runs; the gate must pass before a merge lands
+ Gate command
+ Team and schedule
+Start or stop the team, digest window, quiet hours, web page
+Team and schedule
+ Start the team
+Stop the team
+ Team status
+ Digest window (minutes)  15  (default)
+ Quiet hours
+22:00-07:00  (default)
+ Open the web page        not running
+Allows new chats again if stopped, then starts the watcher and queued work (ak resume + ak up)
+change · d default · ← back · q quit
+ Start the team
+ Stop the team
+Closes the cockpit (this screen too), the watcher and every worker; nothing new starts (ak stop)
+ Stop the team
+ Team status
+What runs now (ak status)
+ Team status
+ Digest window (minutes)  15  (default)
+ake the lead at most once per this window · lead.digest_minutes
+lead.digest_minutes: 15
+
+4
+5
+45
+ · default 15 · lead.digest_minutes
+ = 45
+ Team status
+ Digest window (minutes)  45
+hat runs now (ak status)
+ Stop the team
+ Team status
+Closes the cockpit (this screen too), the watcher and every worker; nothing new starts (ak stop)
+ Start the team
+ Stop the team
+Allows new chats again if stopped, then starts the watcher and queued work (ak resume + ak up)
+ Start the team
+ Stop the team
+Closes the cockpit (this screen too), the watcher and every worker; nothing new starts (ak stop)
+ Stop the team
+ Team status
+What runs now (ak status)
+Team status
+ # acme-app: 23:16
+session agentrykit-acme-app-3cdf11c9: down
+ queued 0 · in-progress 0 · review 0 · blocked 0 · parked 0
+ cost today $0.00
+ workers 0/16:
+(none)
+ watcher not running; last tick never; last message never; 0 waiting
+↑↓ scroll · ← back
+and schedule
+ Start the team
+ Stop the team
+ Team status
+ Digest window (minutes)  45
+ Quiet hours
+22:00-07:00  (default)
+ Open the web page
+not running
+What runs now (ak status)
+Team status: done
+move · Enter change · d default · ← back · q quit
+ Stop the team
+ Team status
+Closes the cockpit (this screen too), the watcher and every worker; nothing new starts (ak stop)
+ Start the team
+ Stop the team
+Allows new chats again if stopped, then starts the watcher and queued work (ak resume + ak up)
+ Start the team
+ Stop the team
+Closes the cockpit (this screen too), the watcher and every worker; nothing new starts (ak stop)
+ Stop the team
+ Team status
+What runs now (ak status)
+ Team status
+ Digest window (minutes)  45
+ake the lead at most once per this window · default 15 · lead.digest_minutes
+ Digest window (minutes)  45
+ Quiet hours              22:00-07:00  (default)
+No alerts to the owner in this window, HH:MM-HH:MM (empty = none) · schedule.quiet_hours
+ Quiet hours
+22:00-07:00  (default)
+ Open the web page        not running
+Starts the local page if needed and opens it in your browser (ak home web --open)
+Team and schedule
+Start the team
+ Stop the team
+ Team status
+ Digest window (minutes)  45
+ Quiet hours
+22:00-07:00  (default)
+ Open the web page        not running
+Starts the local page if needed and opens it in your browser (ak home web --open)
+only you open the web page (a chat gets the address only: ak home web)
+↑↓ move · Enter change · d default · ← back · q quit

@@ -1,0 +1,24 @@
+diff --git a/tally/ledger.py b/tally/ledger.py
+index da64d0e..3d59436 100644
+--- a/tally/ledger.py
++++ b/tally/ledger.py
+@@ -51,4 +51,4 @@ def remove_entry(home: Path, entry_id: int) -> bool:
+ 
+ def between(entries: list[Entry], start: dt.date, end: dt.date) -> list[Entry]:
+     """Entries with start <= day <= end (both ends inclusive), oldest first."""
+-    return sorted((e for e in entries if start <= e.day < end), key=lambda e: (e.day, e.id))
++    return sorted((e for e in entries if start <= e.day <= end), key=lambda e: (e.day, e.id))
+diff --git a/tests/test_ledger.py b/tests/test_ledger.py
+index 2ee5f3e..d6465e2 100644
+--- a/tests/test_ledger.py
++++ b/tests/test_ledger.py
+@@ -35,3 +35,9 @@ class LedgerTest(unittest.TestCase):
+             ledger.add_entry(self.home, D(2026, 11, d), -100, "food")
+         got = ledger.between(ledger.load_entries(self.home), D(2026, 11, 1), D(2026, 11, 15))
+         self.assertEqual([e.day.day for e in got], [1, 10])
++
++    def test_between_includes_both_ends(self):
++        for d in (1, 15, 30):
++            ledger.add_entry(self.home, D(2026, 11, d), -100, "food")
++        got = ledger.between(ledger.load_entries(self.home), D(2026, 11, 1), D(2026, 11, 30))
++        self.assertEqual([e.day.day for e in got], [1, 15, 30])

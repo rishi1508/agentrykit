@@ -1,0 +1,153 @@
+diff --git a/README.md b/README.md
+index ab554c2..024b193 100644
+--- a/README.md
++++ b/README.md
+@@ -5,8 +5,12 @@ A tiny personal expense ledger. Python 3.11+, standard library only.
+     python3 -m tally add -12.50 food "lunch" --day 2026-11-03
+     python3 -m tally list
+     python3 -m tally report 2026-11
++    python3 -m tally export 2026-11 [--out FILE]
+     python3 -m tally alias groceries food
+ 
++`export` prints the month's entries as CSV (`id,day,amount,category,note,tags`, oldest first,
++tags joined with `;`); `--out FILE` writes to a file instead.
++
+ Data lives in `$TALLY_HOME` (default `~/.tally`) as JSON. Amounts are integer cents.
+ 
+ Tests: `python3 -m unittest discover -s tests -t .`
+diff --git a/tally/cli.py b/tally/cli.py
+index 72ed982..4c98c92 100644
+--- a/tally/cli.py
++++ b/tally/cli.py
+@@ -1,7 +1,8 @@
+-"""tally CLI:  python3 -m tally add -12.50 food "lunch" | list | report 2026-11 | rm 3 | alias groceries food"""
++"""tally CLI:  python3 -m tally add -12.50 food "lunch" | list | report 2026-11 | export 2026-11 | rm 3 | alias groceries food"""
+ from __future__ import annotations
+ 
+ import argparse
++import csv
+ import datetime as dt
+ import os
+ import sys
+@@ -28,10 +29,14 @@ def cmd_list(a) -> int:
+     return 0
+ 
+ 
+-def cmd_report(a) -> int:
+-    y, m = (int(x) for x in a.month.split("-"))
++def _month_entries(month: str):
++    y, m = (int(x) for x in month.split("-"))
+     start, end = report.month_bounds(y, m)
+-    entries = ledger.between(ledger.load_entries(home()), start, end)
++    return ledger.between(ledger.load_entries(home()), start, end)
++
++
++def cmd_report(a) -> int:
++    entries = _month_entries(a.month)
+     s = report.monthly_summary(entries, categories.load_aliases(home()))
+     print(f"{a.month}: spend {format_amount(s['spend'])}  income {format_amount(s['income'])}  net {format_amount(s['net'])}")
+     for cat, total in sorted(s["by_category"].items(), key=lambda kv: kv[1]):
+@@ -39,6 +44,23 @@ def cmd_report(a) -> int:
+     return 0
+ 
+ 
++def cmd_export(a) -> int:
++    entries = _month_entries(a.month)
++
++    def write(f) -> None:
++        w = csv.writer(f)
++        w.writerow(["id", "day", "amount", "category", "note", "tags"])
++        for e in entries:
++            w.writerow([e.id, e.day.isoformat(), format_amount(e.amount), e.category, e.note, ";".join(e.tags)])
++
++    if a.out:
++        with open(a.out, "w", newline="") as f:
++            write(f)
++    else:
++        write(sys.stdout)
++    return 0
++
++
+ def cmd_rm(a) -> int:
+     if ledger.remove_entry(home(), a.id):
+         print(f"removed #{a.id}")
+@@ -61,6 +83,7 @@ def main(argv: list[str] | None = None) -> int:
+     s.set_defaults(fn=cmd_add)
+     sub.add_parser("list").set_defaults(fn=cmd_list)
+     s = sub.add_parser("report"); s.add_argument("month"); s.set_defaults(fn=cmd_report)
++    s = sub.add_parser("export"); s.add_argument("month"); s.add_argument("--out"); s.set_defaults(fn=cmd_export)
+     s = sub.add_parser("rm"); s.add_argument("id", type=int); s.set_defaults(fn=cmd_rm)
+     s = sub.add_parser("alias"); s.add_argument("alias"); s.add_argument("target"); s.set_defaults(fn=cmd_alias)
+     a = p.parse_args(argv)
+diff --git a/tally/ledger.py b/tally/ledger.py
+index da64d0e..3d59436 100644
+--- a/tally/ledger.py
++++ b/tally/ledger.py
+@@ -51,4 +51,4 @@ def remove_entry(home: Path, entry_id: int) -> bool:
+ 
+ def between(entries: list[Entry], start: dt.date, end: dt.date) -> list[Entry]:
+     """Entries with start <= day <= end (both ends inclusive), oldest first."""
+-    return sorted((e for e in entries if start <= e.day < end), key=lambda e: (e.day, e.id))
++    return sorted((e for e in entries if start <= e.day <= end), key=lambda e: (e.day, e.id))
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+index 68627bf..8942d1e 100644
+--- a/tests/test_cli.py
++++ b/tests/test_cli.py
+@@ -1,8 +1,10 @@
+ import contextlib
++import csv
+ import io
+ import os
+ import tempfile
+ import unittest
++from pathlib import Path
+ 
+ from tally.cli import main
+ 
+@@ -40,3 +42,32 @@ class CliTest(unittest.TestCase):
+ 
+     def test_rm_missing(self):
+         self.assertEqual(run("rm", "9")[0], 1)
++
++    def _seed(self):
++        run("add", "-12.50", "food", 'lunch, with "Bob"', "--day", "2026-11-30", "--tag", "work", "--tag", "fun")
++        run("add", "-0.07", "misc", "--day", "2026-11-02")
++        run("add", "5", "food", "--day", "2026-10-31")
++
++    def test_export_stdout(self):
++        self._seed()
++        code, out, _ = run("export", "2026-11")
++        self.assertEqual(code, 0)
++        rows = list(csv.reader(io.StringIO(out)))
++        self.assertEqual(rows[0], ["id", "day", "amount", "category", "note", "tags"])
++        self.assertEqual(rows[1:], [["2", "2026-11-02", "-0.07", "misc", "", ""],
++                                    ["1", "2026-11-30", "-12.50", "food", 'lunch, with "Bob"', "work;fun"]])
++
++    def test_export_out_file(self):
++        self._seed()
++        path = Path(self.tmp.name) / "out.csv"
++        code, out, _ = run("export", "2026-11", "--out", str(path))
++        self.assertEqual((code, out), (0, ""))
++        with open(path, newline="") as f:
++            rows = list(csv.reader(f))
++        self.assertEqual(len(rows), 3)
++        self.assertEqual(rows[2][4], 'lunch, with "Bob"')
++
++    def test_export_quoting_raw(self):
++        self._seed()
++        _, out, _ = run("export", "2026-11")
++        self.assertIn('"lunch, with ""Bob"""', out)
+diff --git a/tests/test_ledger.py b/tests/test_ledger.py
+index 2ee5f3e..bd7beae 100644
+--- a/tests/test_ledger.py
++++ b/tests/test_ledger.py
+@@ -35,3 +35,9 @@ class LedgerTest(unittest.TestCase):
+             ledger.add_entry(self.home, D(2026, 11, d), -100, "food")
+         got = ledger.between(ledger.load_entries(self.home), D(2026, 11, 1), D(2026, 11, 15))
+         self.assertEqual([e.day.day for e in got], [1, 10])
++
++    def test_between_includes_end_day(self):
++        for d in (14, 15, 16):
++            ledger.add_entry(self.home, D(2026, 11, d), -100, "food")
++        got = ledger.between(ledger.load_entries(self.home), D(2026, 11, 1), D(2026, 11, 15))
++        self.assertEqual([e.day.day for e in got], [14, 15])

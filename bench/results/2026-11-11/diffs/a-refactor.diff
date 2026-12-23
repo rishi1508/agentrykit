@@ -1,0 +1,158 @@
+diff --git a/tally/categories.py b/tally/categories.py
+index 1d33f45..0220b9d 100644
+--- a/tally/categories.py
++++ b/tally/categories.py
+@@ -1,26 +1,17 @@
+ """User-defined category aliases, e.g. 'groceries' -> 'food'."""
+ from __future__ import annotations
+ 
+-import json
+-import os
+ from pathlib import Path
+ 
++from tally.store import read_json, write_json
++
+ 
+ def load_aliases(home: Path) -> dict[str, str]:
+-    p = home / "aliases.json"
+-    if not p.exists():
+-        return {}
+-    with open(p) as f:
+-        return json.load(f)
++    return read_json(home / "aliases.json", {})
+ 
+ 
+ def save_aliases(home: Path, aliases: dict[str, str]) -> None:
+-    home.mkdir(parents=True, exist_ok=True)
+-    p = home / "aliases.json"
+-    tmp = p.with_suffix(".tmp")
+-    with open(tmp, "w") as f:
+-        json.dump(aliases, f, indent=1, sort_keys=True)
+-    os.replace(tmp, p)
++    write_json(home / "aliases.json", aliases, indent=1, sort_keys=True)
+ 
+ 
+ def set_alias(home: Path, alias: str, target: str) -> None:
+diff --git a/tally/ledger.py b/tally/ledger.py
+index da64d0e..d5f897a 100644
+--- a/tally/ledger.py
++++ b/tally/ledger.py
+@@ -1,11 +1,10 @@
+ from __future__ import annotations
+ 
+ import datetime as dt
+-import json
+-import os
+ from pathlib import Path
+ 
+ from tally.models import Entry
++from tally.store import read_json, write_json
+ 
+ 
+ def _path(home: Path) -> Path:
+@@ -13,21 +12,12 @@ def _path(home: Path) -> Path:
+ 
+ 
+ def load_entries(home: Path) -> list[Entry]:
+-    p = _path(home)
+-    if not p.exists():
+-        return []
+-    with open(p) as f:
+-        data = json.load(f)
++    data = read_json(_path(home), {})
+     return [Entry.from_dict(d) for d in data.get("entries", [])]
+ 
+ 
+ def save_entries(home: Path, entries: list[Entry]) -> None:
+-    home.mkdir(parents=True, exist_ok=True)
+-    p = _path(home)
+-    tmp = p.with_suffix(".tmp")
+-    with open(tmp, "w") as f:
+-        json.dump({"entries": [e.to_dict() for e in entries]}, f, indent=1)
+-    os.replace(tmp, p)
++    write_json(_path(home), {"entries": [e.to_dict() for e in entries]}, indent=1)
+ 
+ 
+ def add_entry(home: Path, day: dt.date, amount: int, category: str, note: str = "",
+diff --git a/tally/store.py b/tally/store.py
+new file mode 100644
+index 0000000..0da0316
+--- /dev/null
++++ b/tally/store.py
+@@ -0,0 +1,22 @@
++"""Shared JSON file storage: read with a default, write atomically."""
++from __future__ import annotations
++
++import json
++import os
++from pathlib import Path
++from typing import Any
++
++
++def read_json(path: Path, default: Any) -> Any:
++    if not path.exists():
++        return default
++    with open(path) as f:
++        return json.load(f)
++
++
++def write_json(path: Path, data: Any, **dump_kwargs: Any) -> None:
++    path.parent.mkdir(parents=True, exist_ok=True)
++    tmp = path.with_suffix(".tmp")
++    with open(tmp, "w") as f:
++        json.dump(data, f, **dump_kwargs)
++    os.replace(tmp, path)
+diff --git a/tests/test_store.py b/tests/test_store.py
+new file mode 100644
+index 0000000..cad8687
+--- /dev/null
++++ b/tests/test_store.py
+@@ -0,0 +1,48 @@
++import json
++import tempfile
++import unittest
++from pathlib import Path
++
++from tally import store
++
++
++class StoreTest(unittest.TestCase):
++    def setUp(self):
++        self.tmp = tempfile.TemporaryDirectory()
++        self.dir = Path(self.tmp.name)
++
++    def tearDown(self):
++        self.tmp.cleanup()
++
++    def test_read_missing_returns_default(self):
++        self.assertEqual(store.read_json(self.dir / "nope.json", {"d": 1}), {"d": 1})
++
++    def test_write_then_read(self):
++        p = self.dir / "a.json"
++        store.write_json(p, {"b": 2, "a": 1})
++        self.assertEqual(store.read_json(p, None), {"a": 1, "b": 2})
++
++    def test_creates_parent_dir(self):
++        p = self.dir / "x" / "y" / "a.json"
++        store.write_json(p, [1])
++        self.assertEqual(json.loads(p.read_text()), [1])
++
++    def test_dump_kwargs_and_exact_bytes(self):
++        p = self.dir / "a.json"
++        store.write_json(p, {"b": 1, "a": [1]}, indent=1, sort_keys=True)
++        self.assertEqual(p.read_text(), '{\n "a": [\n  1\n ],\n "b": 1\n}')
++
++    def test_no_temp_file_left(self):
++        p = self.dir / "a.json"
++        store.write_json(p, {})
++        self.assertEqual([f.name for f in self.dir.iterdir()], ["a.json"])
++
++    def test_overwrite(self):
++        p = self.dir / "a.json"
++        store.write_json(p, {"v": 1})
++        store.write_json(p, {"v": 2})
++        self.assertEqual(store.read_json(p, None), {"v": 2})
++
++
++if __name__ == "__main__":
++    unittest.main()

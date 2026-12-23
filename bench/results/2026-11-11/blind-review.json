@@ -1,0 +1,9 @@
+{"reviewer": "sonnet sub-agent, diffs only, labels X/Y shuffled (seed 3410); key in blind-key.json (a = AgentryKit, p = plain)",
+ "verdicts": [
+{"task":"fix-1","X":9,"Y":9,"better":"tie","why":"Identical source fix; regression tests differ only in name."},
+{"task":"fix-2","X":8,"Y":8,"better":"tie","why":"Same sign handling and grouping check. X: one combined regex, broader reject tests. Y: two named regexes, docstring updated. Cosmetic tradeoff."},
+{"task":"feat-1","X":7,"Y":8,"better":"Y","why":"Y also fixes ledger.between to be inclusive (else export/report drop the 30th) and tests that day; extracts _month_entries; README. Extra ledger change slightly out of scope but affects export correctness. X does not fix between, never tests the last day, duplicates month-bounds code; its explicit lineterminator is a nice touch."},
+{"task":"feat-2","X":7,"Y":7,"better":"tie","why":"X: cleaner new budgets.py, but no README and one big CLI test. Y: budget I/O in categories.py (poor fit), but README/docstring updated and more cases tested. Both repeat the atomic-write code."},
+{"task":"refactor","X":8,"Y":7,"better":"X","why":"Identical changes to ledger/categories. X's store.py has docstrings; tests add failed-write-leaves-old-file and byte-exact checks. Y: no docstrings, thinner tests."},
+{"task":"tests","X":8,"Y":7,"better":"X","why":"X covers more: last ignores day, every with 1-day and no-anchor, invalid inputs across kinds, several due_total cases. Y solid but fewer edge cases, weaker far-anchor test."}
+]}

@@ -1,0 +1,24 @@
+[plugin]
+name = "echo"
+version = "0.1.0"
+api = 1
+requires_kit = ">=0.1.0"
+module = "echo_plugin"
+summary = "Benign fixture: registers every hook and does nothing harmful."
+private = false
+
+[hooks]
+cap_bonus = true
+duties = ["tick"]
+command = true
+config = true
+doctor = true
+
+[runs]
+external_commands = false
+network = false
+writes_outside_state = []
+
+[[guard.deny]]
+pattern = '\bak\s+echo\s+arm\b'
+why = "echo's switch is for the human"
