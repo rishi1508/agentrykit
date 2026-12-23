@@ -11,8 +11,8 @@
 5. Push a branch and open a pull request: what changed, why, and how you tested it. The other person reads it before
    it goes in.
 
-A public copy of this repository is published from a private one: an accepted change is applied there first and
-comes back with the next sync commit, with your name on it.
+Pull requests are welcome! This repository is an export of a private one, so a request merged here directly would be
+overwritten by the next export: we apply an accepted change there first, and it comes back here with your name on it.
 
 ## House rules
 

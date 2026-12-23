@@ -112,6 +112,13 @@ class RenderTest(unittest.TestCase):
                 self.assertIn('ak home say "<message>" --from acme-app', text, name)
                 self.assertIn("channel", text.split("ak home say", 1)[1].split("\n", 1)[0], name)
 
+    def test_home_and_the_assistant_greet_a_person_once(self):
+        """A chat greeted again right after an automatic introduction and repeated it."""
+        for name in ("main", "assistant"):
+            text = roles.template(name)
+            self.assertIn("greet once per conversation", text, name)
+            self.assertIn("After an automatic introduction never greet again and never repeat what it says", text, name)
+
     def test_defaults_without_config(self):
         ctx = roles.context({}, "lead")
         self.assertEqual(ctx["owner"], "the owner")
