@@ -271,5 +271,47 @@ class StartLoadTest(Base):
         self.assertEqual(self.tick(), [])
         self.assertEqual(self.told(), [])
 
+    def again(self, sec):
+        F._measured.clear()
+        F._seen.clear()
+        return self.tick(sec)
+
+    def brief(self, sec):
+        f = self.root / ".agentrykit" / "roles" / "developer.md"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("short")
+        at = (T0 + dt.timedelta(seconds=sec)).timestamp()
+        os.utime(f, (at, at))
+
+    def test_a_chat_from_before_the_brief_changed_does_not_count(self):
+        self.reply(tokens=81_000)
+        self.brief(60)
+        self.assertEqual(self.tick(), [])
+        self.assertNotIn("tokens", F._load()[R.load()[0].key]["developer"])
+        self.f.write_text("")
+        self.reply(tokens=81_000, sec=120)          # a new one does
+        self.assertEqual(len(self.again(200)), 1)
+
+    def test_still_too_full_after_a_change_is_said_again(self):
+        self.reply(tokens=81_000)
+        self.assertEqual(len(self.tick()), 1)
+        self.brief(60)
+        self.f.write_text("")
+        self.reply(tokens=80_000, sec=120)
+        self.assertEqual(len(self.again(200)), 1)
+        self.assertEqual(self.again(260), [])
+
+    def test_changed_settings_count_and_a_rewritten_config_does_not(self):
+        key, cfg = "k", {"launch": {}, "roles": {"developer": {"autocompact": "150k", "account": "a"}}}
+        F.note_settings(key, cfg, T0)
+        self.assertNotIn("changed", F._load()[key]["developer"])
+        cfg["roles"]["developer"]["account"] = "b"
+        F.note_settings(key, cfg, T0)
+        self.assertNotIn("changed", F._load()[key]["developer"])
+        cfg["launch"]["worker_plugins_off"] = ["x@y"]
+        F.note_settings(key, cfg, T0)
+        self.reply(tokens=81_000, sec=-60)
+        self.assertEqual(F.start_load(key, "P", cfg, "developer", self.f, self.root), "")
+
 
 del Base, DirectBase
