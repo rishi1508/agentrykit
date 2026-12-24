@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agentrykit import board as B
 from agentrykit import cockpit as C
@@ -410,6 +411,23 @@ class RetireTargetTest(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("tmux"), "tmux not installed")
+class TmuxStartTest(unittest.TestCase):
+    def run_with(self, *results):
+        runs = [subprocess.CompletedProcess([], rc, "", err) for rc, err in results]
+        with mock.patch.object(L.subprocess, "run", side_effect=runs) as run, mock.patch.object(L.time, "sleep"), \
+                mock.patch.object(L.shutil, "which", return_value="/usr/bin/tmux"):
+            try:
+                return L.tmux("new-session", "-d"), run.call_count
+            except L.LaunchError as e:
+                return str(e), run.call_count
+
+    def test_a_session_started_while_the_old_server_ends_is_tried_again(self):
+        gone = (1, "server exited unexpectedly\n")
+        self.assertEqual(self.run_with(gone, (0, "")), ("", 2))
+        self.assertEqual(self.run_with(gone, gone, gone, gone), ("tmux new-session: server exited unexpectedly", 4))
+        self.assertEqual(self.run_with((1, "duplicate session: a")), ("tmux new-session: duplicate session: a", 1))
+
+
 class TmuxIntegrationTest(unittest.TestCase):
     """Starts a real worker window on a private tmux server (TMUX_TMPDIR), with a fake `claude`."""
 
@@ -513,6 +531,9 @@ class TmuxIntegrationTest(unittest.TestCase):
                 time.sleep(0.1)
             self.fail("the fake chat never drew its screen")
 
+        p = mock.patch.dict(os.environ, AGENTRYKIT_SEND_PAUSE="3")     # a busy machine draws late
+        p.start()
+        self.addCleanup(p.stop)
         pane = chat("tell me about T-1")
         self.assertIn("draft", W.send_problem(pane))
         self.assertFalse(W.send_exit(pane))

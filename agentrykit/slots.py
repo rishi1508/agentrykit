@@ -336,6 +336,13 @@ def _picking(root: Path):
         os.close(fd)
 
 
+def _rewrite(qfile: Path, entry: dict) -> None:
+    """Whole or not at all: others read the queue meanwhile, and a half-written note would be a waiter passed over."""
+    tmp = qfile.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entry))
+    os.replace(tmp, qfile)
+
+
 def _queue_entries(qdir: Path) -> list[tuple[tuple[bool, int], float, int, Path]]:
     """Live waiters sorted by (a gate's job first, then higher priority, then arrival). Dead ones are removed."""
     out = []
@@ -391,7 +398,7 @@ def acquire(root: Path, kind: str, cfg: dict | None = None, *, priority: int = 0
     def note(why: str) -> None:
         if entry["why"] != why:
             entry["why"] = why
-            qfile.write_text(json.dumps(entry))
+            _rewrite(qfile, entry)
 
     try:
         while fd is None:
@@ -630,11 +637,9 @@ def machine_gate(label: str = "", *, on_wait=None, priority: int = 1, project: s
     try:
         while fd is None:
             n, why = machine_gate_limit()
-            if why != entry["why"]:   # whole or not at all: a waiter reads the queue meanwhile
+            if why != entry["why"]:
                 entry["why"] = why
-                tmp = qfile.with_suffix(".tmp")
-                tmp.write_text(json.dumps(entry))
-                os.replace(tmp, qfile)
+                _rewrite(qfile, entry)
             q = _queue_entries(d / "queue")
             ahead = next((i for i, e in enumerate(q) if e[3] == qfile), len(q))
             if ahead < n:

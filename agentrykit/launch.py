@@ -141,7 +141,11 @@ def tmux(*args: str, check: bool = True) -> str:
                 raise LaunchError(f"tmux {args[0]}: no target")
             return ""
     # -u: without it tmux prints "·" as "_" under a non-UTF-8 locale (LANG=en_IN), so names never compare equal
-    r = subprocess.run(["tmux", "-u", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    for wait in (0.2, 0.5, 1, 0):
+        r = subprocess.run(["tmux", "-u", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if args[:1] != ("new-session",) or not r.returncode or "server exited" not in r.stderr:
+            break
+        time.sleep(wait)        # the last session just ended and its server was still shutting down: no session was made
     if check and r.returncode != 0:
         err = r.stderr.strip() or str(r.returncode)
         if "too long" in err.lower():
