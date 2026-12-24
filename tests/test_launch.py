@@ -249,6 +249,16 @@ class BuildCommandTest(unittest.TestCase):
         self.assertNotIn("--dangerously-skip-permissions", argv)
         self.assertNotIn("acceptEdits", argv)
 
+    def test_plugins_left_out_of_worker_chats_only(self):
+        """In the chat's own --settings; without the setting nothing is said about plugins."""
+        c = cfg(launch={"worker_plugins_off": ["vercel@claude-plugins-official"]})
+        argv, _ = self.build(c)
+        flags = json.loads(argv[argv.index("--settings") + 1])
+        self.assertEqual(flags["enabledPlugins"], {"vercel@claude-plugins-official": False})
+        c["roles"]["developer"]["kind"] = "solo"
+        for argv in (self.build(c)[0], self.build()[0]):
+            self.assertNotIn("enabledPlugins", " ".join(argv))
+
     def test_each_chat_has_its_own_ardia_session(self):
         """AGENT_BROWSER_SESSION keeps each chat's Ardia tabs apart (the assistant and the lead share a cwd)."""
         c = cfg(roles={"assistant": {"kind": "solo"}, "lead": {"kind": "solo"}, "developer": {}})

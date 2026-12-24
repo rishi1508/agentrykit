@@ -782,6 +782,9 @@ def build_command(root: Path, cfg: dict, state: Path, role: str, *, ticket: str 
     from agentrykit import roles as R
     top = role == R.top_role(cfg) and not ticket
     argv = with_settings(argv, {"remoteControlAtStartup": top})
+    off = lc.get("worker_plugins_off") or []
+    if off and r.get("kind", "team") == "team":     # only in this chat; the login's own settings stay
+        argv = with_settings(argv, {"enabledPlugins": {str(p): False for p in off}})
     if top:
         argv.append(f"--remote-control={name if proj.lower() in name.lower() else f'{proj} · {name}'}")
     if not message:

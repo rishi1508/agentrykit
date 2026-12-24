@@ -138,7 +138,12 @@ def session_args(state: Path, cfg: dict, role: str, ticket: str, cwd, env: dict[
     live = open_elsewhere(dirs, sid)
     if live:
         raise ShareError(f"this chat ({sid}) is already open in process {live[0]} on {live[1]}; close it first")
-    sid, there, old = logins.get().find_chat(state, f"{role}:{ticket}" if ticket else role, sid, dirs, target, cwd)
+    key = f"{role}:{ticket}" if ticket else role
+    sid, there, old = logins.get().find_chat(state, key, sid, dirs, target, cwd)
+    if there and ticket:
+        from agentrykit import fullchat
+        if fullchat.gave_up(transcript(target, cwd, sid), typed=True):   # resumed, it would end there again
+            sid, there, old = logins.get().find_chat(state, key, new_chat(state, key), dirs, target, cwd)
     if old and moved is not None:
         moved.append(old)
     return ["--resume" if there else "--session-id", sid]

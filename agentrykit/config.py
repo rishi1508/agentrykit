@@ -299,6 +299,9 @@ SCHEMA: dict[str, Field] = {
     "launch.setting_sources": Field("str", "project", "Settings sources for worker chats (project = no personal memory). "
                                     "Without \"project\" (e.g. user,local) every chat, top and 47 mode too, skips the "
                                     "repo's .claude/settings.json: for a repo whose file is not for the dev chats"),
+    "launch.worker_plugins_off": Field("list", [], "Claude Code plugins left out of worker chats, e.g. "
+                                       "[\"vercel@claude-plugins-official\"]: each one's skills and start text take "
+                                       "room in every chat. Your own settings and other chats keep them"),
     "launch.mode47": Field("bool", False, "47 mode: no guardrails. Every chat gets all tools, your own settings, "
                            "connectors, no sandbox, no idle close, and the guard allows everything. "
                            "The assistant or lead chat meets no kit blocker: every owner verb is theirs (ak answer, "

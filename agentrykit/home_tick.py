@@ -668,6 +668,11 @@ def _tick(now: _dt.datetime | None = None, *, dry_run: bool = False) -> list[str
             did += asks.tick(now)
         except Exception as e:  # noqa: BLE001 - say it, keep ticking
             did.append(f"answers and needs: failed: {type(e).__name__}: {e}")
+        from agentrykit import fullchat           # a worker chat that ended with its context full
+        try:
+            did += fullchat.tick(now)
+        except Exception as e:  # noqa: BLE001 - say it, keep ticking
+            did.append(f"worker chats with a full context: failed: {type(e).__name__}: {e}")
         from agentrykit import loginguard as LG   # a login that ran out is said once, and once when it is back
         did += LG.tick(now.timestamp())
         from agentrykit import signins as SI   # 30 min before a web sign-in expires, one DM to refresh it
