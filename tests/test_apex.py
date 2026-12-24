@@ -242,6 +242,16 @@ class MainChat(Isolated):
         self.assertEqual(argv[argv.index("--session-id") + 1], sid)
         self.assertTrue(argv[-1].startswith("You are Home"))                      # the message stays last
 
+    def test_home_starts_with_an_autocompact_limit(self):
+        """Without one the main chat grew to the model's whole 1M window."""
+        from agentrykit import registry as G
+        limit = lambda argv: argv[argv.index("--autocompact") + 1]        # noqa: E731
+        self.assertEqual(limit(self.build()[0]), "400k")
+        G.set_home("autocompact_k", "250")
+        self.assertEqual(limit(self.build()[0]), "250k")
+        with self.assertRaises(G.RegistryError):
+            G.set_home("autocompact_k", "900")
+
     def test_without_chat_flag_no_session_args(self):
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.acct)}):
             argv, _ = L.build_home_command(self.home, "Home", "agent")

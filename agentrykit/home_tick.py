@@ -657,6 +657,17 @@ def _tick(now: _dt.datetime | None = None, *, dry_run: bool = False) -> list[str
     if not dry_run:  # Home and the top chats never block on an unanswered question; recover after sleep
         from agentrykit import stallguard as SG
         did += SG.tick(snaps, now.timestamp())
+        from agentrykit import chatpane as CP
+        try:
+            if CP.follow_home(CP.home_pane()):
+                did.append("the main chat runs under a new session id; recorded it")
+        except Exception as e:  # noqa: BLE001 - say it, keep ticking
+            did.append(f"the main chat's session id: failed: {type(e).__name__}: {e}")
+        from agentrykit import asks               # answers and needs the chats did not tell Home
+        try:
+            did += asks.tick(now)
+        except Exception as e:  # noqa: BLE001 - say it, keep ticking
+            did.append(f"answers and needs: failed: {type(e).__name__}: {e}")
         from agentrykit import loginguard as LG   # a login that ran out is said once, and once when it is back
         did += LG.tick(now.timestamp())
         from agentrykit import signins as SI   # 30 min before a web sign-in expires, one DM to refresh it
@@ -693,9 +704,11 @@ def _tick(now: _dt.datetime | None = None, *, dry_run: bool = False) -> list[str
         gates = slots.machine_queue()         # the machine gate queue, every project's
     except Exception:  # noqa: BLE001 - never stops a pass
         gates = None
+    from agentrykit import asks
     util.atomic_write(home_dir() / "overview.json", json.dumps(
         {"at": _iso(now), "assistant_name": home.get("assistant_name", ""), "max_chats": R.home_value("max_chats"),
-         "decisions": decisions, "usage": usage.to_json() if usage else None, "gates": gates, "projects": rows},
+         "decisions": decisions, "needs": asks.open_needs(), "unanswered": asks.unanswered(),
+         "usage": usage.to_json() if usage else None, "gates": gates, "projects": rows},
         indent=1, ensure_ascii=False) + "\n")
     util.atomic_write(home_dir() / "tick-state.json", json.dumps({"at": _iso(now), "projects": st}, indent=1) + "\n")
     _log(did, now)

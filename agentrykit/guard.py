@@ -2233,8 +2233,17 @@ def _entry() -> dict:
 def launch_settings() -> str:
     """The --settings JSON `ak launch` gives a guarded chat: the hook itself (so it holds in every worktree
     and whatever --setting-sources says) and no bypass-mode warning."""
-    return json.dumps({"skipDangerousModePermissionPrompt": True, "hooks": {"PreToolUse": [_entry()]},
+    return json.dumps({"skipDangerousModePermissionPrompt": True, "hooks": {
+        "PreToolUse": [_entry()],
+        "Stop": [{"hooks": [{"type": "command", "command": stop_command(), "timeout": 20}]}]},
                        "statusLine": {"type": "command", "command": statusfeed_command()}}, separators=(",", ":"))
+
+
+def stop_command() -> str:
+    """The end of a top chat's turn (agentrykit/asks.py): Home hears what the chat forgot to tell it."""
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "asks.py")
+    return "sh -c " + shlex.quote('case "$AGENTRYKIT_ROLE" in assistant|lead) ;; *) exit 0;; esac; '
+                                  f"{shlex.quote(sys.executable or 'python3')} -I {shlex.quote(f)} stop")
 
 
 def statusfeed_command() -> str:

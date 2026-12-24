@@ -29,7 +29,7 @@ from . import term
 PACK_DIR = Path(__file__).resolve().parent / "roles"
 STATE_DIR = ".agentrykit"
 MAX_ROLE_BYTES = 2688  # per rendered role brief (CRITIQUE: lean worker start); +640 for the Ardia browser rule
-MAX_LEAD_BYTES = 4864  # the long-lived top chats (lead, assistant) carry the token plan and how to reach Home; read once, resumed; +512 for the Ardia browser rule
+MAX_LEAD_BYTES = 5440  # the long-lived top chats (lead, assistant) carry the token plan and how to reach Home; read once, resumed; +512 for the Ardia browser rule; +576 for numbered answers and the NEEDS line
 
 CORE = ["lead", "developer", "reviewer"]
 OPTIONAL = ["assistant", "ops", "qa", "analyst", "support", "growth", "compliance", "explainer", "evangelist"]

@@ -81,6 +81,19 @@ def ancestor_role() -> str | None:
     return None
 
 
+def kit_role_above() -> str | None:
+    """The kit role of the nearest process above that has one, past any that names none. Only for saying who a
+    message is from: what a chat may do goes by ancestor_role, whose nearest chat counts."""
+    pid, seen = _ppid(os.getpid()), set()
+    while pid > 1 and pid not in seen and len(seen) < _MAX_DEPTH:
+        seen.add(pid)
+        role = (_environ(pid) or {}).get("AGENTRYKIT_ROLE")
+        if role:
+            return role
+        pid = _ppid(pid)
+    return None
+
+
 _ROLE_NAME = re.compile(r"[a-z][a-z0-9-]{0,40}")
 
 

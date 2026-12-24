@@ -455,7 +455,7 @@ ROLE_SCHEMA: dict[str, Field] = {
     "model": Field("str", "", "Model (empty = models.default)", pattern=MODEL_RE + "|"),
     "effort": Field("str", "", "Effort (empty = models.effort)", choices=("",) + EFFORTS),
     "cap": Field("int", 1, "Max chats of this role at once", min=0, max=64),
-    "autocompact": Field("str", "150k", "Auto-compact threshold, e.g. 150k", pattern=AUTOCOMPACT_RE),
+    "autocompact": Field("str", "150k", "Auto-compact threshold, e.g. 150k (a chat starts with 100k to 400k, whatever is set)", pattern=AUTOCOMPACT_RE),
     "mcp": Field("list", [], "Extra MCP servers for this role (on top of mcp.default)"),
     "skills": Field("list", [], "Skills this role uses (slash commands stay on for it whatever launch.slash_commands says)"),
     "slash_commands": Field("bool", True, "Slash commands and the skills list in this role's chats (false = off, ~4k tokens saved)"),

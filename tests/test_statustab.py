@@ -161,7 +161,8 @@ class Page(unittest.TestCase):
 
     def test_page_has_every_section_and_the_live_bar(self):
         now = time.time()
-        S.store("/h/agents", {"five": 40, "five_reset": "5am", "week": 90, "week_reset": "Fri"}, self.path, now=now - 3600)
+        later = time.strftime("%I%p", time.localtime(now + 3 * 3600)).lstrip("0").lower()    # never between the read and now
+        S.store("/h/agents", {"five": 40, "five_reset": later, "week": 90, "week_reset": "Fri"}, self.path, now=now - 3600)
         slow = threading.Event()
         r = S.Refresh(["/h/agents"], Path("/tmp"), reader=lambda a, c: (slow.wait(5), {"five": 1})[1], path=self.path)
         rows = [{"dir": "/h/agents"}]

@@ -111,7 +111,8 @@ class SayTest(DirectBase):
         key = R.resolve("acme-app").key
         box = PJ.outbox(key)
         self.assertEqual(list(box), ["assistant"])
-        self.assertEqual((box["assistant"][0]["by"], box["assistant"][0]["text"]), ("Asha (main)", "please look at T-3"))
+        self.assertEqual((box["assistant"][0]["by"], box["assistant"][0]["text"]),
+                         ("Asha (main)", '#1 please look at T-3 (Answer with: ak home say "#1 ...")'))
         self.assertEqual(self.audit()[-1]["after"],
                          {"delivered": "queued", "where": str(PJ.home_dir() / "outbox" / key / "assistant")})
 
@@ -130,7 +131,7 @@ class SayTest(DirectBase):
             with mock.patch.object(W, "lead_pane", return_value="%7"), mock.patch.object(L, "panes", return_value=[]), \
                     mock.patch.object(W, "send_problem", return_value=why), \
                     mock.patch.object(W, "_send_tmux", side_effect=lambda p, t: sent.append(t) or True):
-                rc, out, err = self.ak("projects", "say", "acme-app", "stop merging")
+                rc, out, err = self.ak("projects", "say", "acme-app", "stop merging", "--fyi")
             self.assertEqual(rc, 0, err)
             self.assertIn("not typed: " + why, out)
             self.assertNotIn("typed into the live chat", out)

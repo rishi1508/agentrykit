@@ -105,6 +105,7 @@ HOME_FIELDS: dict[str, tuple] = {
                    "owner accepts running the week out: only the 5-hour window paces, "
                    "and slots stop at weekly_stop_pct with a post to Home's main chat"),
     "weekly_stop_pct": ("int", 98, 90, 100, "With weekly_cap 0: no new worker once the weekly window is at this %"),
+    "autocompact_k": ("int", 400, 100, 400, "Home's main chat compacts itself at this many thousand tokens (from its next start)"),
     "web_port": ("int", 0, 0, 65535, "Port of the local web page (0 = pick a free one)"),
     "open_browser": ("int", 0, 0, 1, "Open the web page in your browser when `ak home` starts Home (1 = yes; 0 = print the link)"),
     "idle_close_min": ("int", 20, 1, 1440, "Close a project's Assistant after this many idle minutes"),

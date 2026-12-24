@@ -710,6 +710,17 @@ def clean_env(base: dict[str, str], account: str, extra: dict[str, str], shim: P
     return env
 
 
+AUTOCOMPACT_MIN_K, AUTOCOMPACT_MAX_K = 100, 400      # Claude Code takes no less than 100k
+
+
+def autocompact(value: object, default_k: int = 150) -> str:
+    """The --autocompact of a chat: every chat gets one, and none above 400k. Without it a model with a 1M window
+    fills up to that, and every turn re-reads all of it."""
+    m = re.fullmatch(r"(\d+)(k?)", str(value or "").strip().lower())
+    k = (int(m[1]) if m[2] else int(m[1]) // 1000) if m else default_k
+    return f"{min(AUTOCOMPACT_MAX_K, max(AUTOCOMPACT_MIN_K, k))}k"
+
+
 def build_command(root: Path, cfg: dict, state: Path, role: str, *, ticket: str = "", account: str = "",
                   model: str = "", effort: str = "", name: str = "", message: str = "",
                   base_env: dict[str, str] | None = None, cwd: Path | None = None,
@@ -763,8 +774,7 @@ def build_command(root: Path, cfg: dict, state: Path, role: str, *, ticket: str 
         approvals = mcp_approval_settings(account, str(lc["setting_sources"]), cwd or root)
         if approvals:
             argv = with_settings(argv, approvals)
-    if r.get("autocompact"):
-        argv += ["--autocompact", str(r["autocompact"])]
+    argv += ["--autocompact", autocompact(r.get("autocompact"))]
     if not slash_commands_on(cfg, role):
         argv.append("--disable-slash-commands")
     # Remote Control: only the project's top chat shows on the phone, titled with its project;
@@ -819,6 +829,8 @@ def build_home_command(home: Path, name: str, agent: str, *, model: str = "opus"
             "--agent", "agentrykit-main", "--model", model, "--effort", effort, "-n", name]
     if not guard.mode47_on(None, os.environ if base_env is None else base_env):  # 47 mode: all tools, own settings
         argv += ["--strict-mcp-config", f"--mcp-config={mcp}", "--tools=Bash,Read", "--setting-sources", "project"]
+    from agentrykit import registry
+    argv += ["--autocompact", autocompact(f"{registry.home_value('autocompact_k')}k", AUTOCOMPACT_MAX_K)]
     argv = with_settings(argv, {"remoteControlAtStartup": True})
     argv.append(f"--remote-control={name}")        # it shows on the phone with the projects' top chats
     # slash commands stay on here too, like every kit chat

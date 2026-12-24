@@ -232,7 +232,7 @@ Role defaults that differ: `lead` kind = "solo", autocompact = "300k"; `assistan
 | `roles.<name>.model` | str | `""` | Model (empty = models.default). |
 | `roles.<name>.effort` | str | `""` | Effort (empty = models.effort). One of: "", low, medium, high, xhigh, max. |
 | `roles.<name>.cap` | int | `1` | Max chats of this role at once. |
-| `roles.<name>.autocompact` | str | `"150k"` | Auto-compact threshold, e.g. 150k. |
+| `roles.<name>.autocompact` | str | `"150k"` | Auto-compact threshold, e.g. 150k (a chat starts with 100k to 400k, whatever is set). |
 | `roles.<name>.mcp` | list | `[]` | Extra MCP servers for this role (on top of mcp.default). |
 | `roles.<name>.skills` | list | `[]` | Skills this role uses (slash commands stay on for it whatever launch.slash_commands says). |
 | `roles.<name>.slash_commands` | bool | `true` | Slash commands and the skills list in this role's chats (false = off, ~4k tokens saved). |

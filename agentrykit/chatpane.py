@@ -5,6 +5,7 @@ passes the Claude config dir the chat runs on.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -251,6 +252,29 @@ HOME_GONE = ("You are the owner's main assistant (Home). Your chat had exited, s
                 "again on {to}. This is your same chat, resumed. Read your notes, then carry on.")
 
 
+def follow_home(pane: dict | None) -> str:
+    """Claude Code can move a running chat to a new session id (a fork, /clear). Record the one Home's process has
+    open now: a restart with the old id would bring back a chat without everything said since. Returns the new id
+    when it changed, else ""."""
+    from agentrykit import home as H
+    from agentrykit import profile as P
+    from agentrykit import share, util
+    if not pane or pane["dead"] or not str(pane["pid"]).isdigit():
+        return ""
+    home = H.home_dir()
+    sid, dirs, _ = share._chat_dirs(home, P.load(), "main", "", dict(os.environ))
+    for d in dict.fromkeys(dirs):
+        try:
+            now = str(json.loads((Path(d) / "sessions" / f"{pane['pid']}.json").read_text())["sessionId"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if now == sid or not share.transcript(d, home, now).is_file():
+            return ""
+        util.atomic_write(share.chat_file(home, "main"), now + "\n")
+        return now
+    return ""
+
+
 def restart_home(pane: dict, account: str, message: str) -> None:
     """Resume Home's main chat in its own pane on `account`: the old chat is stopped first and the new one waits
     for it to exit, so the chat is never open twice (`launch main` resumes the same session id: launch.build_home_command)."""
@@ -259,6 +283,7 @@ def restart_home(pane: dict, account: str, message: str) -> None:
     from agentrykit import profile as P
     from agentrykit import share
     home = H.home_dir()
+    follow_home(pane)
     env, cmd = _home_cmd(account, message)
     old = pane["pid"] if not pane["dead"] and str(pane["pid"]).isdigit() else "0"
     live = share.live_chat(home, P.load(), "main")

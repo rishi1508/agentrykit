@@ -194,9 +194,20 @@ def planned(ts: list[dict], now: _dt.datetime) -> str:
     return f"{'' if at.date() == now.date() else 'Tomorrow '}{at:%H:%M} {what}"
 
 
+def _asked(n: dict, now: _dt.datetime) -> dict:
+    """A need a project's chat put on the list (agentrykit.asks): its words, for whom when not the owner, until when."""
+    from agentrykit import home as H
+    what = re.sub(r"\s+", " ", term.clean(n["what"])).strip().rstrip(".")
+    what = what[:1].upper() + what[1:]
+    who = "" if n["who"].lower() in ("you", "owner", "the owner", H.owner_name().lower()) else f"{term.clean(n['who'])}: "
+    due = _time(n["due"], now) if n.get("due") else None
+    text = f"{who}{what}{f' (by {clock(due, now)})' if due else ''}"
+    return {"project": n["project"], "key": n["key"], "text": text, "named": n["project"].lower() in text.lower()}
+
+
 def gather(now: _dt.datetime | None = None) -> dict:
     from agentrykit import home as H
-    from agentrykit import needs, web
+    from agentrykit import asks, needs, web
     from agentrykit import registry as R
     now = now or _dt.datetime.now().astimezone()
     need, rows, quiet, done, cs = [], [], 0, 0, chats(now.timestamp())
@@ -230,6 +241,7 @@ def gather(now: _dt.datetime | None = None) -> dict:
         elif not mine:
             quiet += 1
     rows.sort(key=lambda r: (BROKEN, WORKING, WAITING).index(r["state"]))
+    need = [_asked(n, now) for n in asks.open_needs()] + need
     ws = windows(H._read_json("allot.json"), now)
     return {"now": now, "need": need, "rows": rows, "quiet": quiet, "done": done, "windows": ws, "pace": pace(ws, now)}
 

@@ -81,6 +81,15 @@ class BuildCommandTest(unittest.TestCase):
         self.assertIn("model: opus", agent)
         self.assertIn("effort: medium", agent)
 
+    def test_no_chat_without_an_autocompact_limit(self):
+        """An empty, broken or too large setting still starts the chat with a limit, 400k at most."""
+        for value, want in (("", "150k"), ("lots", "150k"), ("300k", "300k"), ("200000", "200k"),
+                            ("1000k", "400k"), ("50k", "100k")):
+            c = cfg()
+            c["roles"]["developer"]["autocompact"] = value
+            argv, _ = self.build(c)
+            self.assertEqual(argv[argv.index("--autocompact") + 1], want, value)
+
     def test_connectors_on_by_default_role_servers_kept(self):
         """A default launch keeps the account's claude.ai connectors (no --strict-mcp-config) and still
         passes the role's own MCP servers; --tools lists built-ins only, so mcp__claude_ai_* are not filtered."""

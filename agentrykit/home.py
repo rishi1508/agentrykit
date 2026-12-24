@@ -28,7 +28,7 @@ from agentrykit import util as U
 
 SESSION = "agentrykit-home"
 DEFAULT_NAME = "Assistant"
-HOOKED = ("agentrykit.home_tick", "agentrykit.web", "agentrykit.boot", "agentrykit.digest")
+HOOKED = ("agentrykit.home_tick", "agentrykit.asks", "agentrykit.web", "agentrykit.boot", "agentrykit.digest")
 
 
 def home_dir() -> Path:
@@ -250,6 +250,7 @@ def say(text: str, source: str | None = None) -> str:
     from agentrykit import projects as PJ
     from agentrykit import chatpane as CP
     from agentrykit import watcher as W
+    raw = text                                              # a NEEDS line ends where its line ends
     text = re.sub(r"\s*[\r\n]+\s*", " ", text).strip()      # one line: a carriage return would submit half of it
     if not text:
         raise PJ.ActError("an empty message")
@@ -272,8 +273,11 @@ def say(text: str, source: str | None = None) -> str:
                     rec["pending"] = True
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     after = {"delivered": "queued", "where": str(f), "why": why} if why else {"delivered": "typed", "where": pane["pane"]}
+    from agentrykit import asks
+    key = asks.origin()[0]
     log_say({"at": K.iso(), "by": by, "verb": "say", "args": [OUTBOX_ROLE, text], "ticket": "", "before": None,
-             "after": after})
+             "after": after, "key": key})
+    asks.said(key, raw)                 # which of Home's messages it answers, and what it needs
     return f"queued: {why}" if why else "typed"
 
 

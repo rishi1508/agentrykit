@@ -204,6 +204,8 @@ def signer() -> str:
     import os
     from agentrykit import owner
     role = owner.chat_role() or ""          # env -u AGENTRYKIT_ROLE does not make a worker main
+    if role == "chat":                      # a script of Home's that dropped the variables is still Home
+        role = owner.kit_role_above() or role
     if role in ("", "main"):
         return main_name()
     return os.environ.get("AGENTRYKIT_NAME", "").strip() or role
@@ -317,13 +319,12 @@ def _live_targets(cfg: dict, top: str, target: str) -> list[str]:
     return [r["pane"] for r in rows if r.get("role") == target or (not r.get("role") and r.get("window") == target)]
 
 
-def say(project: str, target: str | None, text: str) -> str:
+def say(project: str, target: str | None, text: str, ask: bool = False) -> str:
     """Send `text` to a chat of `project`. Returns "typed", "queued" (the top chat is stopped) or
-    "queued: <why>" (it runs, but typing now would spoil a draft or land in copy-mode)."""
-    from agentrykit import _ccommon as K
+    "queued: <why>" (it runs, but typing now would spoil a draft or land in copy-mode). `ask`: from Home to a top
+    chat, it gets a number and waits for its answer (agentrykit.asks)."""
     from agentrykit import board as B
     from agentrykit import roles as RO
-    from agentrykit import watcher as W
     if not text.strip():
         raise ActError("an empty message")
     from agentrykit import akd
@@ -339,6 +340,20 @@ def say(project: str, target: str | None, text: str) -> str:
         raise ActError(f"{p.name} has no role {target!r} (roles: {', '.join(sorted(cfg.get('roles') or {}))})")
     by = signer()
     text = re.sub(r"\s*[\r\n]+\s*", " ", text).strip()      # one line: a carriage return would submit half of it
+    from agentrykit import asks
+    number = asks.ask(p.key, p.name, target, text) if ask and target in asks.ROLES and by == main_name() else 0
+    try:
+        return _send(p, cfg, top, target, by, asks.tagged(number, text) if number else text)
+    except BaseException:
+        if number:
+            asks.unask(number)
+        raise
+
+
+def _send(p: R.Project, cfg: dict, top: str, target: str, by: str, text: str) -> str:
+    from agentrykit import _ccommon as K
+    from agentrykit import board as B
+    from agentrykit import watcher as W
     panes = _live_targets(cfg, top, target)
     if len(panes) > 1:
         raise ActError(f"{len(panes)} {target} chats run in {p.name}; name the ticket ({B.key_of(p.root)}-<n>) instead")
@@ -499,7 +514,7 @@ def _cmd_act(a) -> int:
 
 
 def _cmd_say(a) -> int:
-    how = say(a.name, a.target, a.message)
+    how = say(a.name, a.target, a.message, ask=not a.fyi)
     if how == "typed":
         print("typed into the live chat")
     elif how == "queued":
@@ -566,6 +581,7 @@ def register(sub) -> None:
     q.add_argument("name", help="name, key or path")
     q.add_argument("target", nargs="?", help="role or ticket (KEY-<n>); default the top role")
     q.add_argument("message")
+    q.add_argument("--fyi", action="store_true", help="from Home: no number, no answer expected")
     q.set_defaults(func=_wrap(_cmd_say))
     q = s.add_parser("trust", help="show a project's commands waiting for approval; --yes approves them (any chat; logged)")
     q.add_argument("name", help="name, key or path")

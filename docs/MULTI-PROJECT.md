@@ -143,6 +143,9 @@ ak projects act acme-app board set T-4 --priority P0     # verbs: add, set, requ
 ak projects act acme-app board add --role developer --title "Fix the login redirect"
 ak projects say acme-app "look at T-4 first"             # to its top chat
 ak projects say acme-app T-7 "use the staging key"       # to a running worker
+ak projects say acme-app "main is frozen" --fyi          # from Home: no number, no answer expected
+ak home needs                                            # what projects need from you or Home; Home's messages without an answer
+ak home needs close 3                                    # done (the project itself, Home or you)
 ```
 
 Every `act` change leaves three marks: a note `[main] <verb> <args>` on the ticket (a new ticket gets
