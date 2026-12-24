@@ -24,6 +24,13 @@ is posted once to the top role (not urgent); past 2 x main_check_every merges or
 urgent. A deferral is retried every RETRY_EVERY_SEC by the watcher, not only at the next merge. A green or red result
 clears it. `ak doctor` shows "main unchecked since <time> (<n> merges): <reason>".
 
+Next commit: exit 76 from the start or the poll is a deferral that no retry on this commit can change (e.g. its
+pipeline was cancelled and the CI makes no second one for the same commit): nothing starts until main has moved.
+
+No answer: a poll that cannot tell (any other exit code, e.g. the CI server is out of reach) stops the clock:
+the time since the last answer does not count towards main_check_timeout_min. After LOST_HOURS without an answer the
+run is given up as "no answer", with the poll's last line, never as timed out.
+
 Own commit: an async run may be a pipeline on another commit (e.g. a reused release pipeline at a merge of
 main with other work). The start or poll prints `commit: <sha>` for the commit the pipeline ran on; a result then
 names the handle and that commit ("red at <its commit> (run <handle>)"), and when it is not main's checked commit it
@@ -50,8 +57,10 @@ POLL_EVERY_SEC = 300
 POLL_RUNNING = 3
 DEFERRED = 75             # main_check exits 75 (EX_TEMPFAIL) = not started now (e.g. a PROD pipeline
                           # is running): nothing recorded, never red; the next trigger tries again
+DEFERRED_NEXT = 76        # deferred, and trying this commit again is no use: wait until main moves
 POLL_TIMEOUT_SEC = 300
 RETRY_EVERY_SEC = 300     # a deferred start is tried again this often by the watcher
+LOST_HOURS = 24           # a run whose poll could not tell for this long is given up
 ESCALATE_HOURS = 12       # main unchecked this long (or 2 x main_check_every merges) is posted urgent
 
 
@@ -148,7 +157,7 @@ def due(root: Path, cfg: dict) -> bool:
     main = cfg_get(cfg, "project.main_branch", "main")
     last = (state(root).get("last") or {}).get("sha", "")
     sha = git("rev-parse", main, cwd=root)
-    if sha == last:
+    if sha == last or sha == (state(root).get("unchecked") or {}).get("hold"):
         return False
     every = int(cfg_get(cfg, "commands.main_check_every", 1) or 1)
     if every <= 1 or not last:
@@ -201,9 +210,9 @@ def check_now(root: Path, cfg: dict) -> dict | None:
         git("worktree", "remove", "--force", str(wt), cwd=root, check=False)
         shutil.rmtree(wt, ignore_errors=True)
     timed = run_cmd_timed_out(rc, _tail)
-    if rc == DEFERRED and not timed:
+    if rc in (DEFERRED, DEFERRED_NEXT) and not timed:
         log_event(root, "main_check_deferred", sha=sha, log=str(log))
-        _unchecked(root, cfg, st, sha, "deferred", _handle(log) or f"exit {rc}")
+        _unchecked(root, cfg, st, sha, "deferred", _handle(log) or f"exit {rc}", hold=rc == DEFERRED_NEXT)
         return {"sha": sha, "result": "deferred", "rc": rc, "log": str(log)}
     if poll and not rc:
         handle = _handle(log)
@@ -248,7 +257,7 @@ def _handle(log: Path) -> str:
 
 
 def _finish(root: Path, cfg: dict, st: dict, sha: str, since: str, result: str, rc: int, log: Path | str,
-            secs: int, handle: str = "") -> dict:
+            secs: int, handle: str = "", tail: str = "") -> dict:
     """Record a result for `sha` and say it: red posts and files the ticket; timeout and error are not red."""
     r = {"sha": sha, "result": result, "rc": rc, "since": since,
          "tickets": _tickets(root, since, sha), "log": str(log), "secs": secs,
@@ -267,7 +276,11 @@ def _finish(root: Path, cfg: dict, st: dict, sha: str, since: str, result: str, 
         log_event(root, "main_check_error", sha=sha, error=f"could not start (rc {rc}): {why}"[:300], log=str(log))
         _unchecked(root, cfg, st, sha, "could not start", f"exit {rc}: {why}", base)
         return r
-    if result == "timeout":     # not red: the machine was too busy, or the suite hangs; the next merge checks again
+    if result == "no answer":
+        why = f"no answer about it for {LOST_HOURS} h: {tail or 'no output'}"
+        log_event(root, "main_check_error", sha=sha, error=why[:300], log=str(log))
+        _unchecked(root, cfg, st, sha, "no answer", why, base)
+    elif result == "timeout":     # not red: the machine was too busy, or the suite hangs; the next merge checks again
         log_event(root, "main_check_timeout", sha=sha, log=str(log), load=round(os.getloadavg()[0], 1))
         _unchecked(root, cfg, st, sha, "timeout", f"timed out after {round(secs / 60)} min", base)
     elif result == "red":
@@ -304,29 +317,42 @@ def _poll(root: Path, cfg: dict, cmd: str, at: float) -> dict | None:
     if not p or at - float(p.get("polled") or 0) < POLL_EVERY_SEC:
         return None
     log = Path(p["log"])
-    secs = round(at - float(p["started"]))
-    if secs > timeout_min(cfg) * 60:
-        del st["pending"]
-        return _finish(root, cfg, st, p["sha"], p["since"], "timeout", TIMED_OUT, log, secs, p["handle"])
+    lost = float(p.get("lost") or 0)            # time without an answer is not running time
+    secs = round(at - float(p["started"]) - lost)
     try:
         out = subprocess.run(cmd.replace("{handle}", shlex.quote(p["handle"])), shell=True, cwd=root,
                              capture_output=True, text=True, timeout=POLL_TIMEOUT_SEC, stdin=subprocess.DEVNULL)
-        rc, text = out.returncode, out.stdout + out.stderr
+        rc, said, text = out.returncode, out.stdout, out.stdout + out.stderr
     except subprocess.TimeoutExpired:
-        rc, text = -1, f"poll took over {POLL_TIMEOUT_SEC}s"
+        rc, said, text = -1, "", f"poll took over {POLL_TIMEOUT_SEC}s"
     with contextlib.suppress(OSError), log.open("a") as fh:
         fh.write(f"\n[ak main check poll {time.strftime('%Y-%m-%d %H:%M')} rc {rc}]\n{text}")
     if rc in (0, 1):
         del st["pending"]
         return _finish(root, cfg, st, p["sha"], p["since"], "green" if rc == 0 else "red", rc, log, secs,
                        p["handle"])
-    if rc == DEFERRED:          # the poll gave the run up for now (it made way for a release): never red
+    if rc in (DEFERRED, DEFERRED_NEXT):          # the poll gave the run up for now (it made way for a release): never red
         del st["pending"]
         _save(root, st)
         log_event(root, "main_check_deferred", sha=p["sha"], handle=p["handle"], log=str(log))
         lines = [x.strip() for x in text.splitlines() if x.strip()]
-        _unchecked(root, cfg, st, p["sha"], "deferred", lines[-1] if lines else f"poll of {p['handle']} exit {rc}")
+        _unchecked(root, cfg, st, p["sha"], "deferred", lines[-1] if lines else f"poll of {p['handle']} exit {rc}",
+                   hold=rc == DEFERRED_NEXT)
         return {"sha": p["sha"], "result": "deferred", "rc": rc, "log": str(log)}
+    if rc == POLL_RUNNING:
+        if secs > timeout_min(cfg) * 60:
+            del st["pending"]
+            return _finish(root, cfg, st, p["sha"], p["since"], "timeout", TIMED_OUT, log, secs, p["handle"])
+        for k in ("silent_since", "why"):
+            p.pop(k, None)
+    else:
+        p["lost"] = lost + at - float(p.get("polled") or at)
+        p["silent_since"] = p.get("silent_since") or p.get("polled") or at
+        lines = [x.strip() for x in (said or text).splitlines() if x.strip()]
+        p["why"] = (lines[-1] if lines else f"poll exit {rc}")[:200]
+        if at - float(p["silent_since"]) > LOST_HOURS * 3600:
+            del st["pending"]
+            return _finish(root, cfg, st, p["sha"], p["since"], "no answer", rc, log, secs, p["handle"], p["why"])
     p["polled"] = at
     _save(root, st)
     if rc != POLL_RUNNING:
@@ -357,12 +383,14 @@ def _base(st: dict) -> str:
     return last.get("sha", "") if last.get("result") in ("green", "red") else st.get("last_green", "")
 
 
-def _unchecked(root: Path, cfg: dict, st: dict, sha: str, kind: str, reason: str, base: str | None = None) -> None:
+def _unchecked(root: Path, cfg: dict, st: dict, sha: str, kind: str, reason: str, base: str | None = None,
+               hold: bool = False) -> None:
     """No result for `sha`: remember main as unchecked since the first such commit; post each new reason once
     (not urgent), and escalate once (urgent) when it stays unchecked too long."""
     reason = reason[:300]
     u = st.get("unchecked") or {"sha": sha, "at": time.strftime("%Y-%m-%d %H:%M"), "t": time.time(),
                                 "base": _base(st) if base is None else base}
+    u["hold"] = sha if hold else ""     # nothing starts while main is still at this commit
     u.update(kind=kind, reason=reason, tick=time.time(), merges=_merges(root, u.get("base", ""), sha))
     # another pipeline id or sha is the same reason
     key = f"{kind}: " + re.sub(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b|\d+", "#", reason)
@@ -448,6 +476,9 @@ def status_line(root: Path) -> str:
     if p:
         age = round((time.time() - float(p.get("started") or 0)) / 60)
         wait = f"run {p.get('handle', '')} on {p.get('sha', '')[:9]} pending for {age} min"
+        if p.get("why"):
+            since = time.strftime("%H:%M", time.localtime(float(p["silent_since"])))
+            wait += f", no answer about it since {since} ({p['why']}); that time does not count"
     u = st.get("unchecked")
     unchecked = (f"main unchecked since {u.get('at', '')} ({u.get('merges', 0)} merges): {u.get('reason', '')}"
                  if u else "")

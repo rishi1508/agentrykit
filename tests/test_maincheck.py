@@ -1,4 +1,5 @@
 """After merges, the full suite runs on the new main in the background; a red main is flagged at once."""
+import time
 import unittest
 
 from agentrykit import channel, maincheck, merge, worktree
@@ -392,7 +393,7 @@ class AsyncMainCheckTest(unittest.TestCase):
         self.answer(h2, 0)
         r = self.poll(6)
         self.assertEqual((r["result"], r["sha"]), ("green", second))
-        self.assertEqual(self.polled(), [h2], "the old handle is never polled again")
+        self.assertEqual(self.polled(), [h1, h2], "one last look before it is given up, never again after")
         self.assertNotIn("main_check_red", self.kinds())
         self.assertEqual(self.reds(), [])
 
@@ -416,6 +417,63 @@ class AsyncMainCheckTest(unittest.TestCase):
         self.assertEqual(maincheck.check_now(self.root, self.cfg)["result"], "could not start")
         self.assertNotIn("pending", maincheck.state(self.root))
         self.assertIn("push failed", maincheck.state(self.root)["unchecked"]["reason"])
+
+    def test_exit_76_waits_for_the_next_merge(self):
+        """A cancelled pipeline: 27 starts on one commit in a morning, each found it again."""
+        first = self.land("a.flag")
+        h = maincheck.check_now(self.root, self.cfg)["handle"]
+        self.answer(h, 76)
+        self.started.clear()
+        self.assertEqual(self.poll(6)["result"], "deferred")
+        self.assertEqual(maincheck.state(self.root)["unchecked"]["sha"], first)
+        t = time.time()
+        for k in range(1, 5):
+            maincheck.unchecked_once(self.root, self.cfg, at=t + k * 400)
+        self.assertEqual(self.started, [])
+        self.assertFalse(maincheck.due(self.root, self.cfg))
+        self.land("b.flag")
+        self.assertTrue(maincheck.due(self.root, self.cfg))
+        self.assertEqual(self.started, [self.root], "the merge itself starts it")
+
+    def test_exit_76_from_the_start_waits_too_and_75_after_it_retries_again(self):
+        self.cfg["commands"] = {**self.cfg["commands"], "main_check": "echo it was cancelled; exit 76"}
+        self.land("a.flag")
+        self.assertEqual(maincheck.check_now(self.root, self.cfg)["result"], "deferred")
+        self.assertFalse(maincheck.due(self.root, self.cfg))
+        self.cfg["commands"]["main_check"] = "echo release running; exit 75"
+        self.land("b.flag")
+        maincheck.check_now(self.root, self.cfg)
+        self.assertTrue(maincheck.due(self.root, self.cfg))
+
+    def test_time_without_an_answer_does_not_count(self):
+        """The CI server out of reach for hours is not a run of hours."""
+        self.cfg["commands"] = {**self.cfg["commands"], "main_check_timeout_min": 30}
+        self.land("a.flag")
+        h = maincheck.check_now(self.root, self.cfg)["handle"]
+        self.assertIsNone(self.poll(10))
+        self.answer(h, 2)
+        for m in (20, 100, 240):
+            self.assertIsNone(self.poll(m))
+        self.assertIn("no answer about it since", maincheck.status_line(self.root))
+        self.answer(h, 3)
+        self.assertIsNone(self.poll(250), "20 min of running")
+        self.assertNotIn("no answer", maincheck.status_line(self.root))
+        self.assertNotIn("main_check_timeout", self.kinds())
+        r = self.poll(262)
+        self.assertEqual((r["result"], r["secs"]), ("timeout", 32 * 60))
+
+    def test_no_answer_for_a_day_is_given_up_by_its_name(self):
+        self.land("a.flag")
+        h = maincheck.check_now(self.root, self.cfg)["handle"]
+        self.answer(h, 2)
+        self.assertIsNone(self.poll(60))
+        self.assertIsNone(self.poll(23 * 60))
+        self.assertEqual(self.poll(25 * 60)["result"], "no answer")
+        st = maincheck.state(self.root)
+        self.assertNotIn("pending", st)
+        self.assertIn("no answer about it for 24 h", st["unchecked"]["reason"])
+        self.assertNotIn("main_check_timeout", self.kinds())
+        self.assertEqual(self.reds(), [])
 
     def test_a_poll_deferral_or_timeout_leaves_main_unchecked_and_posts(self):
         self.cfg["commands"] = {**self.cfg["commands"], "main_check_timeout_min": 30}
