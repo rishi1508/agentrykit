@@ -88,7 +88,8 @@ SCHEMA: dict[str, Field] = {
                                  "ticket (developer, P1). Exit codes: 0 = green (or, with main_check_poll, "
                                  "started: the last output line is the handle), 75 = deferred, not started now "
                                  "(e.g. a PROD pipeline is running): nothing recorded, never red, the next trigger "
-                                 "tries again; any other = red (with main_check_poll: a start error, never red); a "
+                                 "tries again; 76 = deferred until main moves (trying this commit again is no use); "
+                                 "any other = red (with main_check_poll: a start error, never red); a "
                                  "timeout is never red. Empty = off"),
     "commands.main_check_every": Field("int", 1, "The main check starts once this many merges landed since the "
                                        "last checked commit (1 = after every merge)", min=1, max=100),
@@ -100,8 +101,10 @@ SCHEMA: dict[str, Field] = {
                                       "exits 0; the watcher runs this every few minutes with {handle} filled in: "
                                       "exit 0 = green, 1 = red, 3 = still running, 75 = deferred (gave the run up "
                                       "for now, e.g. a release needs the CI runner: never red, not recorded as "
-                                      "checked, the next trigger tries again), anything else = poll error "
-                                      "(retried, never red). A `commit: <sha>` output line (start or poll) names the commit "
+                                      "checked, the next trigger tries again), 76 = deferred until main moves (e.g. "
+                                      "the pipeline was cancelled), anything else = cannot tell, e.g. the CI server "
+                                      "is out of reach (retried, never red; that time does not count towards the "
+                                      "timeout). A `commit: <sha>` output line (start or poll) names the commit "
                                       "the run really ran on; its result then names that commit. No second run "
                                       "starts while one is pending. Empty = "
                                       "main_check runs to the end itself"),

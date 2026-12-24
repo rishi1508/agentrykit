@@ -48,7 +48,10 @@ def _load(name: str, key: str) -> dict:
         d = None
     d = d if isinstance(d, dict) else {}
     rows = d.get(key)
-    return {"next": int(d.get("next") or 1), key: [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []}
+    out = {"next": int(d.get("next") or 1), key: [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []}
+    if isinstance(d.get("sent"), list):
+        out["sent"] = d["sent"][-KEEP:]      # needs.json: final texts sent to Home without a new need
+    return out
 
 
 def _save(name: str, key: str, d: dict, is_open) -> None:
@@ -174,11 +177,20 @@ def needs_lines(text: str) -> list[tuple[str, str, str]]:
 def _people() -> str:
     from agentrykit import home as H
     names = {"the owner", "owner", H.assistant_name(), H.owner_name(), H.owner_name().split()[0]}
-    return "|".join(sorted((re.escape(x) for x in names if x), key=len, reverse=True))
+    return "|".join(sorted((re.escape(x) for x in names - {"the"} if x), key=len, reverse=True))
 
 
 def phrase(text: str) -> str:
     """Safety net for a chat that forgot its NEEDS line: the sentence that asks a person for something, else ""."""
+    return (_asking(text) or [""])[0]
+
+
+def _sentences(text: str) -> list[str]:
+    plain = re.sub(r"```.*?(?:```|\Z)", " ", text, flags=re.S)
+    return [_bare(x) for x in re.split(r"(?<=[.?!])\s+|\n+", plain) if _bare(x)]
+
+
+def _asking(text: str) -> list[str]:
     who = _people()
     ask_ = re.compile(rf"\bneeded from (?:you|{who})\b|\bwait(?:ing|s)? (?:on|for|until) (?:you|{who})\b|\bneeds? (?:you|{who})\b"
                       rf"|\b(?:{who}) (?:must|needs? to|has to|should|please)\b|\byou(?:'ll)? (?:must|need to|have to)\b"
@@ -187,12 +199,24 @@ def phrase(text: str) -> str:
                       rf"|\bonce (?:you|{who})(?:'ve| have| has)?\b|\bI need (?:you|your|{who})\b"
                       r"|\blet me know (?:if|whether|which|when)\b", re.I)
     no = re.compile(r"\b(?:nothing|nobody|no one|none|no longer|doesn't need|don't need|does not need|do not need)\b", re.I)
-    plain = re.sub(r"```.*?(?:```|\Z)", " ", text, flags=re.S)
-    parts = [_bare(x) for x in re.split(r"(?<=[.?!])\s+|\n+", plain) if _bare(x)]
-    for i, p in enumerate(parts):
-        if ask_.search(p) and not no.search(p):
-            return " ".join(parts[i:i + 2]) if p.endswith(":") else p      # "Waiting on you:" says nothing alone
-    return parts[-1] if parts and parts[-1].endswith("?") else ""
+    parts = _sentences(text)
+    out = [" ".join(parts[i:i + 2]) if p.endswith(":") else p      # "Waiting on you:" says nothing alone
+           for i, p in enumerate(parts) if ask_.search(p) and not no.search(p)]
+    return out + [p for p in parts[-1:] if p.endswith("?") and p not in out]
+
+
+def _nothing_needed(text: str) -> bool:
+    """Does the text itself say that nothing is needed? Not "nothing else", "nothing until 18:00", "nothing but"."""
+    says = re.compile(rf"(?:nothing|no one|nobody)(?: new| here)? (?:needs|(?:is )?needed (?:from|by)) (?:you|{_people()})\b"
+                      r"|(?:nothing|no action)(?: is)? needed(?: here| now)?(?=\W*$)", re.I)
+    limits = re.compile(r"\b(?:until|till|before|except|unless|but|besides|apart|other than|only|yet)\b", re.I)
+    return any(says.match(p) and not limits.search(p) for p in _sentences(text))
+
+
+def _only_waits(sentence: str, now: _dt.datetime) -> bool:
+    """Something waits, without a request to anybody and without a time: all that "nothing needs you" can cover."""
+    return bool(re.search(r"\bwait(?:s|ing)?\b", sentence, re.I)) and not until_time(sentence, now) and not re.search(
+        r"\?|\bplease\b|\bI need\b|\b(?:must|should|has to|have to|needs? to)\b", sentence, re.I)
 
 
 _DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -259,6 +283,26 @@ def _known(a: str, b: str) -> bool:
     """Do two guessed sentences speak of the same thing? A chat words its open question anew in every turn."""
     x, y = _subject(a), _subject(b)
     return _like(a, b) or bool(x and y) and len(x & y) > min(len(x), len(y)) / 2
+
+
+_TICKET = re.compile(r"\b[A-Z][A-Z0-9]*-\d+\b")
+
+
+def _repeats(sentence: str, text: str, mine: list[dict]) -> dict | None:
+    """The open need that a "still waits ..." in `text` speaks of: they share two words, or one and a ticket named in
+    the text. None when no need, or more than one, fits equally well."""
+    if not re.search(r"\bstill (?:wait(?:s|ing)?|needs?)\b", sentence, re.I):
+        return None
+    people = set(re.findall(r"\w+", _people().lower())) | {"through", "assistant"}
+    best: list[tuple[int, dict]] = []
+    for n in mine:
+        named, its = set(_TICKET.findall(sentence)), set(_TICKET.findall(n["what"]))
+        shared = len((_subject(sentence) & _subject(n["what"])) - people)
+        if n["state"] == "open" and not (named and its and not named & its) and (
+                shared > 1 or shared and its & set(_TICKET.findall(text))):
+            best.append((shared, n))
+    best.sort(key=lambda x: -x[0])
+    return best[0][1] if best and (len(best) == 1 or best[0][0] > best[1][0]) else None
 
 
 def _add(s: _Store, key: str, name: str, who: str, what: str, until: str, src: str, now: _dt.datetime,
@@ -415,22 +459,34 @@ def turn_over(key: str, role: str, f: Path, final: str = "", now: _dt.datetime |
                 late.append(a)
         told = _said_since(key, turn["began"])
         rows = [r for r in (_add(s, key, name, *x, src, now) for x in needs_lines(final)) if r]
-        if not needs_lines(final):
-            p = phrase(final)
-            if p and not told:
-                rows += [r for r in [_add(s, key, name, "you", p[:300], "", src, now, guess=True)] if r]
-        if not late and (told or not rows):
+        note = ""               # it goes to Home, but as no new need
+        sent = s.n.setdefault("sent", [])
+        if not needs_lines(final) and not told and src not in sent:
+            asked = _asking(final)
+            if asked and _nothing_needed(final):
+                asked = [p for p in asked if not _only_waits(p, now)]
+                note = "" if asked else "it says that nothing is needed, so no new need"
+            old = {p: _repeats(p, final, [n for n in s.n["needs"] if n["key"] == key]) for p in asked}
+            new = [p for p in asked if not old[p]]
+            if new:
+                rows += [r for r in [_add(s, key, name, "you", new[0][:300], "", src, now, guess=True)] if r]
+            elif asked:
+                note = f"already on your list as need {', '.join(str(n) for n in sorted({n['n'] for n in old.values()}))}"
+        if not late and (told or not rows and not note):
             return did
+        if not rows:
+            sent.append(src)
         tags = "".join(f"#{a['n']} " for a in late)
-        why = "its chat ended the turn without telling you" if late else "it needs something and did not tell you"
-        nums = f"; on your list as need {', '.join(str(r['n']) for r in rows)}" if rows else ""
+        why = ("its chat ended the turn without telling you" if late else
+               "something waits" if note else "it needs something and did not tell you")
+        nums = f"; on your list as need {', '.join(str(r['n']) for r in rows)}" if rows else f"; {note}" if note else ""
         parts = [final[i:i + PART] for i in range(0, len(final), PART)]
         for i, part in enumerate(parts, 1):
             of = f" {i}/{len(parts)}" if len(parts) > 1 else ""
             tell_home(name, f"{tags}(auto{of}: {why}{nums}) {part}" if i == 1 else f"{tags}(auto{of}) {part}", now)
         for a in late:
             _answer(a, "auto", now)
-        did.append(f"{name}: sent Home the end of its turn ({'answer to ' + tags.strip() if late else 'a need'})")
+        did.append(f"{name}: sent Home the end of its turn ({'answer to ' + tags.strip() if late else 'no new need' if note else 'a need'})")
     return did
 
 

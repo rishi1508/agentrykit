@@ -182,11 +182,67 @@ def first_tokens(f: Path) -> int:
     return 0
 
 
-def start_load(key: str, name: str, cfg: dict, role: str, f: Path) -> str:
-    """Record what the role's chats start with (`_home/start-load.json`); over half the limit is said once."""
+def started(f: Path) -> _dt.datetime | None:
+    """When the chat began: the first time in its transcript."""
+    from agentrykit import asks
+    with open(f, "rb") as fh:
+        for line in fh.read(HEAD).split(b"\n"):
+            if b'"timestamp"' in line:
+                try:
+                    t = asks._time(json.loads(line).get("timestamp"))
+                except (ValueError, AttributeError):
+                    continue
+                if t:
+                    return t
+    return None
+
+
+def _load() -> dict:
+    from agentrykit import asks
+    try:
+        return json.loads((asks.home_dir() / "start-load.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save(d: dict) -> None:
+    from agentrykit import asks
+    from agentrykit import util
+    util.atomic_write(asks.home_dir() / "start-load.json", json.dumps(d, indent=1) + "\n")
+
+
+def note_settings(key: str, cfg: dict, now: _dt.datetime) -> None:
+    """Remember when the settings that fill a role's chats last changed. By content: the kit rewrites config.toml."""
+    d = _load()
+    rows, dirty = d.setdefault(key, {}), False
+    for role, r in (cfg.get("roles") or {}).items():
+        now_set = json.dumps([(cfg.get("launch") or {}).get("worker_plugins_off") or [],
+                              *(r.get(k) for k in ("autocompact", "mcp", "connectors", "tools"))])
+        row = rows.setdefault(role, {})
+        if row.get("settings") != now_set:
+            if "settings" in row:
+                row["changed"] = now.isoformat(timespec="seconds")
+            row["settings"], dirty = now_set, True
+    if dirty:
+        _save(d)
+
+
+def _changed(root: Path, role: str, row: dict) -> _dt.datetime | None:
+    """The last change of the role's brief or of its settings; None = none known."""
+    from agentrykit import asks
+    from agentrykit import roles
+    at = [asks._time(row.get("changed"))]
+    for f in (roles.user_role_path(role), roles.project_role_path(root, role)):
+        if f.is_file():
+            at.append(_dt.datetime.fromtimestamp(f.stat().st_mtime).astimezone())
+    return max((t for t in at if t), default=None)
+
+
+def start_load(key: str, name: str, cfg: dict, role: str, f: Path, root: Path) -> str:
+    """Record what the role's chats start with (`_home/start-load.json`); over half the limit is said once.
+    A chat from before the last change of the role's brief or settings says nothing about the next one."""
     from agentrykit import asks
     from agentrykit import launch as L
-    from agentrykit import util
     if str(f) in _measured:
         return ""
     n = first_tokens(f)
@@ -194,16 +250,18 @@ def start_load(key: str, name: str, cfg: dict, role: str, f: Path) -> str:
         return ""
     _measured.add(str(f))
     limit = int(L.autocompact((cfg.get("roles") or {}).get(role, {}).get("autocompact")).rstrip("k"))
-    store = asks.home_dir() / "start-load.json"
-    try:
-        d = json.loads(store.read_text())
-    except (OSError, ValueError):
-        d = {}
+    d = _load()
     row = d.setdefault(key, {}).setdefault(role, {})
+    changed, began = _changed(root, role, row), started(f)
+    if changed and began and began < changed:
+        return ""
+    told_at = asks._time(row.get("told_at"))
     over = n > limit * 1000 / 2
-    say = over and row.get("told") != limit
+    say = over and (row.get("told") != limit or bool(changed and (not told_at or told_at < changed)))
     row.update(tokens=n, limit_k=limit, told=limit if over else 0)
-    util.atomic_write(store, json.dumps(d, indent=1) + "\n")
+    if say:
+        row["told_at"] = began.isoformat(timespec="seconds") if began else ""
+    _save(d)
     if not say:
         return ""
     text = (f"{name}: its {role} chats start with {n // 1000}k tokens, over half their limit of {limit}k, so little room "
@@ -226,6 +284,7 @@ def tick(now: _dt.datetime | None = None) -> list[str]:
             continue
         cfg = B.kit_config(p.root)
         state = B.kit_state_dir(p.root, cfg)
+        note_settings(p.key, cfg, now)
         for w in L.parse_panes(L.panes(cfg) or []):
             try:
                 key = f"{w['role']}:{w['ticket']}"
@@ -238,7 +297,7 @@ def tick(now: _dt.datetime | None = None) -> list[str]:
                 if not files:
                     continue
                 f = max(files, key=lambda x: x.stat().st_mtime)
-                line = start_load(p.key, p.name, cfg, w["role"], f)
+                line = start_load(p.key, p.name, cfg, w["role"], f, p.root)
                 if line:
                     did.append(line)
                 st = f.stat()

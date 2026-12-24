@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def _alive(pgid: int) -> bool:
     try:
         os.killpg(pgid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):    # macOS: "not permitted" for a group of ended, uncollected processes
         return False
     return True
 

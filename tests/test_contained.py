@@ -152,6 +152,8 @@ class GitDirTest(Base):
         wt = self.worktree()
         common = self.root / ".git"
         allowed = [p for p in self.box(cwd=wt)["sandbox"]["filesystem"]["allowWrite"]]
+        for k, v in (("maintenance.auto", "false"), ("gc.auto", "0")):   # git's own background work comes and goes
+            git("config", k, v, cwd=self.root)
 
         def snap():
             out = {}

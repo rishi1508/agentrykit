@@ -220,6 +220,59 @@ class NeedTest(AsksBase):
         self.assertEqual(len(self.home_queue()), 4)
         self.assertEqual(len(A.open_needs()), A.GUESSES)
 
+    def turn(self, text: str, minute: float) -> None:
+        self.prompt("go on", minute)
+        self.reply(text, minute + 1)
+        self.over(minute + 2)
+        self.over(minute + 3)           # the ticker's second look at the same turn
+
+    def test_a_text_that_says_nothing_is_needed_is_sent_but_opens_no_need(self):
+        texts = ("Nothing new needs you: this alert was for the refund fix I already reported.\n\n- **Imprint "
+                 "correction:** it's ready and waiting for Asha's yes. It needs no extra test run on the main branch.\n"
+                 "- **Next:** the search fix (T-1328) takes the first free developer place.",
+                 "Nothing needs you or Asha here. Five of the six were already handled.\n\nThe one test account that "
+                 "opted out stays off after updating.\n\nThe imprint correction still waits for Asha's yes.",
+                 "Merged, nothing is red.\nNothing needed.\nThe colour waits for your pick.")
+        for i, t in enumerate(texts):
+            self.turn(t, i * 10)
+        self.assertEqual(A.open_needs(), [])
+        self.assertEqual(len(self.home_queue()), 3)
+        self.assertIn("it says that nothing is needed, so no new need) Nothing new needs you", self.home_queue()[0])
+
+    def test_in_doubt_a_need_is_opened(self):
+        for i, t in enumerate(("Nothing else needs you. The sign-in waits for you.",
+                               "Nothing needs you until 18:00. Then the release waits for your yes.",
+                               "Nothing needs you here. Please sign in to the store.",
+                               "Nothing needs you here. The release waits for your yes by 18:00.",
+                               "Nothing needed from the server. The export waits for your answer.",
+                               "Nothing needs you here. Which colour do you want?",
+                               "Deploying needs Asha's word, but going back after a failure doesn't.")):
+            with self.subTest(t):
+                self.turn(t, i * 10)
+                self.assertEqual(len(A.open_needs()), 1)
+                A.close(A.open_needs()[0]["n"], "test")
+
+    def test_still_waiting_is_linked_to_the_open_need(self):
+        self.turn("The text of the help page waits for Asha's answer.", 0)
+        self.turn("**One thing waits for your yes, through the Assistant:** a live test of about 10 dollars to see how the "
+                  "coach really answers with the new instructions (T-1325). Nobody will run it before you agree.", 10)
+        self.turn("The new wording (T-1325) is back, with both safety gaps closed.\n\nThe paid test with the real "
+                  "coach hasn't run and still waits for Asha's yes.\n\nT-1326 and T-1327 have both started.", 20)
+        self.assertEqual([n["n"] for n in A.open_needs()], [1, 2])
+        self.assertEqual(len(self.home_queue()), 3)
+        self.assertIn("(auto: something waits; already on your list as need 2) The new wording", self.home_queue()[2])
+
+    def test_still_waiting_for_something_else_is_a_new_need(self):
+        self.turn("One thing waits for your yes: a live test of the coach (T-1325).", 0)
+        self.turn("T-1325 is back. The imprint correction still waits for Asha's yes.", 10)
+        self.turn("T-1325 is back. The live test of the scanner (T-1329) still waits for your yes.", 20)
+        self.assertEqual(len(A.open_needs()), 3)
+
+    def test_a_new_request_beside_a_repeated_one_is_a_need(self):
+        self.turn("One thing waits for your yes: a live test of the coach (T-1325).", 0)
+        self.turn("The live test of the coach still waits for your yes. Please sign in to the store.", 10)
+        self.assertEqual(A.open_needs()[-1]["what"], "Please sign in to the store.")
+
     def test_a_heading_takes_its_first_line_along(self):
         self.assertEqual(A.phrase("Done.\n**Waiting on you:**\n- the final link"), "Waiting on you: - the final link")
 

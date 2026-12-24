@@ -190,6 +190,25 @@ class Batch(Base):
             th.join(120)
         return out
 
+    def test_a_waiter_is_in_the_queue_while_its_note_is_rewritten(self):
+        seen, real = [], os.replace
+
+        def replace(a, b):
+            if str(b).endswith(".q"):
+                seen.append([e["label"] for e in slots.queued(self.root, "gate")])
+            return real(a, b)
+
+        def wait():
+            with slots.acquire(self.root, "gate", self.cfg, label="waiter"):
+                pass
+        with mock.patch.object(slots.os, "replace", replace):
+            with slots.acquire(self.root, "gate", self.cfg, label="someone else"):
+                th = threading.Thread(target=wait)
+                th.start()
+                self.assertTrue(until(lambda: seen))
+            th.join(60)
+        self.assertEqual(seen[0], ["waiter"])
+
     def test_two_queued_tickets_land_in_one_gate_run_with_the_slot_holder(self):
         ws = [self.wt(t) for t in ("T-1", "T-2", "T-3")]
         out = self.queue_up(["T-1", "T-2", "T-3"], ws)
