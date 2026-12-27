@@ -85,6 +85,13 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(C.ConfigError):
             cfg.role("lead")
 
+    def test_a_value_that_was_already_wrong_blocks_no_other_key(self):
+        self.write({"commands": {"main_check_every": 1000}})
+        C.set_key(self.root, "commands.night_run", "false")
+        self.assertIs(C.load(self.root).get("commands.night_run"), False)
+        with self.assertRaises(C.ConfigError):
+            C.set_key(self.root, "commands.main_check_every", "2000")
+
     def test_validate_errors(self):
         tree = C.default_tree()
         tree["limits"]["max_chats"] = 0
@@ -194,7 +201,7 @@ class ConfigTest(unittest.TestCase):
 class KeysReadAreRegisteredTest(unittest.TestCase):
     """Every config key the code reads is in `ak config keys` (SCHEMA), with help and a default."""
     # Words that look like "section.key" but are not config keys, and older names read only as fallbacks.
-    NOT_KEYS = {"guard.py", "mcp.json", "watch.alert", "watch.log", "watch.out",
+    NOT_KEYS = {"cloud.toml", "guard.py", "mcp.json", "watch.alert", "watch.log", "watch.out",
                 "reap.at", "reap.json", "reap.log", "sweep.at",   # state files
                 "reap.dry", "reap.now", "reap.toggle", "sweep.dry", "sweep.now", "sweep.drift", "sweep.live",
                 "sweep.toggle",                 # palette entry names
@@ -206,6 +213,7 @@ class KeysReadAreRegisteredTest(unittest.TestCase):
                 "merge.status", "approvals.read",   # akd protocol op names
                 "channel.jsonl",                # the channel's log file name
                 "guard.release_blocked",        # the guard's event kind for a blocked release attempt
+                "guard.heavy_ok",               # the guard's event kind for a heavy run let through with a reason
                 "dispatch.lock", "dispatch.log",   # dispatch's own lock and log files
                 "usage.input_tokens", "usage.output_tokens", "usage.cache_creation_input_tokens",
                 "usage.cache_read_input_tokens"}   # transcript JSON fields

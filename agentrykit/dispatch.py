@@ -19,6 +19,7 @@ import argparse
 import contextlib
 import datetime as _dt
 import fcntl
+import functools
 import json
 import math
 import os
@@ -693,7 +694,7 @@ def gather(root: Path, cfg: dict, state: Path, role: str | None = None) -> Input
         inp.signins_dead = SI.dead(SI.needed(cfg))
     from agentrykit import budget
     if budget.daily_cap(cfg):
-        inp.spend_usd = budget.spend_today(root, cfg, state)
+        inp.spend_usd = budget.spend_today(root, cfg, state, max_age=budget.OTHERS_SECONDS)
     from agentrykit import capacity as CAP
     inp.allot = CAP.read_allot(util.project_id(root), now)
     if inp.allot is not None and not _ticker_alive():
@@ -788,6 +789,17 @@ def _squashed_branches(root: Path, main: str, limit: int = 2000) -> set[str]:
     return {m.group(1) for line in r.stdout.splitlines() if (m := re.match(r"Squash (\S+)", line))}
 
 
+@functools.lru_cache(maxsize=4)
+def _landed_branches(root: Path, main: str, tip: str, tickets: tuple) -> frozenset:
+    """The branches whose work is on main, merged or squashed: one git call each, not two per ticket, and asked again
+    only when main moved or other tickets are in review (a watcher asks every minute). `tip`, `tickets`: the key."""
+    from agentrykit import util
+    r = util.run(["git", "-C", str(root), "for-each-ref", "--merged", main, "--format=%(refname:lstrip=2)", "refs/heads"])
+    if r.returncode != 0:
+        raise OSError(r.stderr)                 # a failure is not remembered
+    return frozenset(set(r.stdout.split()) | _squashed_branches(root, main))
+
+
 def shipped_reviews(root: Path, cfg: dict, tickets: list[dict]) -> set[str]:
     """The gated roles' review tickets whose work is on main: an `ak merge` landed them, or their branch
     is merged into main. A project that merges outside `ak merge` (squash trains) says so in a 'ships in' note."""
@@ -799,20 +811,17 @@ def shipped_reviews(root: Path, cfg: dict, tickets: list[dict]) -> set[str]:
     ids = {t["id"] for t in rev}
     out = {i for e in CC.read_events(root) if e.get("kind") == "merged" for i in (e.get("tickets") or []) if i in ids}
     main = str((cfg.get("project") or {}).get("main_branch") or "main")
-    squashed = _squashed_branches(root, main)
+    try:
+        tip = util.run(["git", "-C", str(root), "rev-parse", "-q", "--verify", main]).stdout.strip()
+        landed = _landed_branches(root, main, tip, tuple(sorted(ids))) if tip else frozenset()
+    except Exception:  # noqa: BLE001 - no git = count them, as before
+        landed = frozenset()
     for t in rev:
         if t["id"] in out:
             continue
         br = str(t.get("branch") or CC.ticket_branch(t["id"]))
-        if br in squashed or CC.ticket_branch(t["id"]) in squashed:
+        if br in landed or CC.ticket_branch(t["id"]) in landed:
             out.add(t["id"])
-            continue
-        try:
-            if util.run(["git", "-C", str(root), "rev-parse", "-q", "--verify", f"refs/heads/{br}"]).returncode == 0 \
-                    and util.run(["git", "-C", str(root), "merge-base", "--is-ancestor", br, main]).returncode == 0:
-                out.add(t["id"])
-        except Exception:  # noqa: BLE001 - no git = count it, as before
-            pass
     return out
 
 
@@ -968,6 +977,14 @@ def _log_file(state: Path, acts: list[Action]) -> None:
     with open(state / "logs" / "dispatch.log", "a") as fh:
         for a in real:
             fh.write(f"{B.now()} {a.act} {a.ticket} {a.role} {a.name or ''} {a.reason}\n")
+
+
+def only_waits(root: Path) -> bool:
+    """A pass now would start, end and say nothing: every action is a ticket that goes on waiting. The watcher
+    asks this itself each minute and starts `ak dispatch` only for real work."""
+    state = B.kit_state_dir(root)
+    acts = decide(gather(root, B.kit_config(root), state))
+    return all(x.act == "skip" and not x.reason.startswith("waits for sign-in ") for x in acts)
 
 
 def _cmd(a) -> int:

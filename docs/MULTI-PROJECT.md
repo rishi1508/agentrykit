@@ -68,7 +68,15 @@ the folder is not a repo yet.
 
 - **The side pane** fits any width and height: drag its border and it redraws as you go. Home opens it next time at
   the width you left. Click a line, or press ↑ ↓ and Enter in the pane, to open that project's tab (the Claude part
-  opens the status tab, with every number); it never types into a chat. `ak home panel` prints it once.
+  opens the status tab, with every number); it never types into a chat. `ak home panel` prints it once. Every project's Assistant page has the Claude and
+  computer part under its board (`ak home panel usage`).
+- **THIS COMPUTER** in the side pane shows CPU and memory, each as one bar: `▚` tests and builds (what runs through
+  `ak slot run` or a merge's gate, and heavy work beside the queue once it was moved, with the projects' names), `█` chats with all they started, also when the program that started it has ended, `▒`
+  AgentryKit itself (panes, watchers, helpers), `▓` other programs, `░` free. A click opens the
+  status tab with the figures per project, per chat and the largest other programs; `ak load` prints them. One reading
+  serves all panes, about every 10 s. Memory that only holds cached files is free. On Linux a container counts for a
+  project when its compose folder lies in it. On macOS, or with a tmux that gives panes no cgroup, programs are read one
+  by one once a minute, and short jobs in between can count as other programs.
 - A line under NEEDS YOU is the first sentence of the ticket's question (`ak board set T-4 --ask-owner --note "..."`)
   when that is plain words; otherwise it says "Answer a question in docs-site".
 - **First run** asks "What should I call your assistant?" (default "Assistant"). Change it later with
@@ -92,6 +100,12 @@ With Home open you do not start them yourself. The machine ticker (`ak home tick
 It closes an Assistant after the project's `lead.idle_close_min` (when its config sets one; else Home's `idle_close_min`, 20; 0 = never) minutes with no new output, no board change, no
 waiting message and no worker of that project running. The next start reads the board, so nothing is
 lost. The main chat itself never idle-closes while Home is open.
+
+A chat's own timers (Claude Code's reminders and self-paced loops) live inside the chat and do not fire while it is
+closed. So a chat with a timer due in the next 15 minutes is not closed, and the ticker keeps the later ones: when one
+is due it arrives as a message signed "your own timer", which starts the chat, also after `ak down`. A script or
+watcher that runs inside the chat does end with it; start such work detached and let it end with
+`ak projects say <project> "..." --reminder`.
 
 ```bash
 ak home tick status          # is the ticker running (pid)
@@ -143,7 +157,9 @@ ak projects act acme-app board set T-4 --priority P0     # verbs: add, set, requ
 ak projects act acme-app board add --role developer --title "Fix the login redirect"
 ak projects say acme-app "look at T-4 first"             # to its top chat
 ak projects say acme-app T-7 "use the staging key"       # to a running worker
-ak projects say acme-app "main is frozen" --fyi          # from Home: no number, no answer expected
+ak projects say acme-app "main is frozen" --fyi          # a note: no answer expected, starts no closed project
+ak projects say acme-app "stop the release" --urgent     # not typed at once: tried again for 30 s, then first in line; also `ak home say`
+ak projects say acme-app "night run is done" --reminder    # from a script a chat left running: its own reminder, starts it
 ak home needs                                            # what projects need from you or Home; Home's messages without an answer
 ak home needs close 3                                    # done (the project itself, Home or you)
 ```

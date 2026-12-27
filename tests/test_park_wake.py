@@ -25,7 +25,7 @@ class ParkWakeTest(unittest.TestCase):
     def _set(self, **kw):
         a = mock.Mock(id=self.t, status=None, note=None, checkpoint=None, title=None, scope=None, details=None,
                       priority=None, model=None, owner=None, role=None, ask_owner=False,
-                      until_file=None, until_time=None)
+                      until_file=None, until_time=None, until_ticket=None, waits_for=None)
         for k, v in kw.items():
             setattr(a, k, v)
         out, err = io.StringIO(), io.StringIO()
@@ -53,9 +53,52 @@ class ParkWakeTest(unittest.TestCase):
         self.assertEqual(self.board.wake_parked(AT - _dt.timedelta(minutes=1)), [])
         self.assertEqual(len(self.board.wake_parked(AT)), 1)
 
-    def test_free_text_park_warns(self):
-        _, err = self._set(status="parked", note="un-park when the rig finishes")
-        self.assertIn("nothing wakes a free-text park", err)
+    def test_a_park_says_what_it_waits_for(self):
+        for kw in ({"note": "un-park when the rig finishes"}, {}, {"waits_for": "Asha"}):
+            with self.assertRaises(B.BoardError):
+                self._set(status="parked", **kw)
+        self.assertEqual(self.board.get(self.t)["status"], "new")
+        out, _ = self._set(waits_for="Asha", note="which colour?")
+        self.assertIn("[parked] until Asha answers", out)
+        self.assertEqual(self.board.wake_parked(AT), [])
+        self._set(status="parked", note="asked again")                 # it has its reason already
+
+    def test_until_ticket_wakes_once_all_are_done(self):
+        x, y = (self.board.add("developer", n)["id"] for n in "xy")
+        for bad in ("T-99", self.t, "NOPE-3"):
+            with self.assertRaises(B.BoardError):
+                self._set(until_ticket=bad)
+        self._set(until_ticket=f"{x}, {y}")
+        self.board.update(x, status="done")
+        self.assertEqual(self.board.wake_parked(AT), [])
+        self.board.update(y, status="done")
+        (_, why), = self.board.wake_parked(AT)
+        self.assertTrue(why.endswith("-3 done"), why)
+        t = self.board.get(self.t)
+        self.assertEqual((t["status"], t["woke"]["why"]), ("triaged", why))
+
+    def test_until_another_projects_ticket(self):
+        other = B.Board(self.root / "other", key="ZED")
+        z = other.add("developer", "z")["id"]
+        with mock.patch("agentrykit.registry.load", return_value=[mock.Mock(missing=False, root=self.root / "zed")]), \
+                mock.patch.object(B, "key_of", side_effect=lambda r=None: "ZED" if r else "T"), \
+                mock.patch.object(B, "board_for", return_value=other):
+            self._set(until_ticket="zed-1")
+            self.assertEqual(self.board.wake_parked(AT), [])
+            other.update(z, status="done")
+            self.assertEqual(self.board.wake_parked(AT), [(self.t, "ZED-1 done")])
+
+    def test_the_top_chat_gets_one_line(self):
+        from agentrykit import watcher as W
+        self._set(until_time=AT.isoformat())
+        st = {}
+        tick = lambda: [x[1] for x in W.tick(self.root, {}, st, at=AT, tickets=self.board.all(), slots_st={}, mem_gb=None)]  # noqa: E731
+        tick()
+        self.board.wake_parked(AT)
+        said = [x for x in tick() if "no longer parked" in x]
+        self.assertEqual(len(said), 1)
+        self.assertIn("2026-12-16 10:00 passed → run the rig", said[0])
+        self.assertEqual([x for x in tick() if "parked" in x], [])
 
     def test_leaving_the_park_drops_the_condition(self):
         self._set(until_file=str(self.root / "x"))
@@ -73,14 +116,17 @@ class ParkWakeTest(unittest.TestCase):
         with self.assertRaises(B.BoardError):
             B.parse_until_time("when the rig ends", AT)
 
-    def test_requeue_park_note_warns(self):
+    def test_a_requeue_that_parks_says_what_it_waits_for(self):
         self.board.claim(self.t, "w")
-        err = io.StringIO()
+        no = dict(until_file=None, until_time=None, until_ticket=None, waits_for=None)
         with mock.patch.object(B, "_board", return_value=self.board), mock.patch.object(B, "stop_after_requeue"), \
-                mock.patch.object(B, "owner_session", return_value=False), redirect_stdout(io.StringIO()), \
-                redirect_stderr(err):
-            B._cmd_requeue(mock.Mock(id=self.t, note="parked (waiting on the rig)", wait_browser=False))
-        self.assertIn("nothing wakes a free-text park", err.getvalue())
+                mock.patch.object(B, "owner_session", return_value=False), redirect_stdout(io.StringIO()):
+            with self.assertRaises(B.BoardError):
+                B._cmd_requeue(mock.Mock(id=self.t, note="parked (waiting on the rig)", wait_browser=False, **no))
+            self.assertEqual(self.board.get(self.t)["status"], "in-progress")
+            B._cmd_requeue(mock.Mock(id=self.t, note="the rig is busy", wait_browser=False, **{**no, "until_time": "+1h"}))
+        t = self.board.get(self.t)
+        self.assertEqual((t["status"], t["owner"], bool(t["wake"]["time"])), ("parked", "", True))
 
 
 if __name__ == "__main__":

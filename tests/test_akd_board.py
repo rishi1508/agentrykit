@@ -104,6 +104,10 @@ class ByFromLaunchTest(Base):
         lines = [json.loads(x) for x in (self.home / "outbox" / "p" / "assistant").read_text().splitlines()]
         self.assertEqual([(m["by"], m["text"]) for m in lines], [("Developer 4 · " + self.t1, "please review")])
         self.assertTrue(web.message_ok("p", "assistant", lines[0]))
+        self.assertNotIn("urgent", lines[0])
+        self.assertTrue(self.agent({"op": "outbox.write", "text": "stop", "urgent": True})["ok"])
+        last = (self.home / "outbox" / "p" / "assistant").read_text().splitlines()[-1]
+        self.assertIs(json.loads(last)["urgent"], True)
 
     def test_a_launch_role_that_names_the_owner_is_refused(self):
         for role in ("owner-web", "the-owner", "owner"):
@@ -370,6 +374,9 @@ class ClientTest(unittest.TestCase):
         with self.fake({"ok": True, "to": "assistant"}):
             self.assertEqual(PJ.say("p", None, "please look"), "queued")
         self.assertEqual(self.sent, [{"op": "outbox.write", "text": "please look", "project": "p"}])
+        with self.fake({"ok": True}):
+            self.run_ak("projects", "say", "p", "stop", "--urgent")
+        self.assertIs(self.sent[-1]["urgent"], True)
 
     def test_projects_act_is_a_board_write_naming_the_project(self):
         from agentrykit import projects as PJ

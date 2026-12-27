@@ -33,7 +33,7 @@ ak = "agentrykit.cli:main"
 
 [tool.setuptools]
 # roles/ and templates/ hold data only; naming them keeps setuptools from guessing
-packages = ["agentrykit", "agentrykit.importers", "agentrykit.roles", "agentrykit.templates", "agentrykit.templates.answers"]
+packages = ["agentrykit", "agentrykit.importers", "agentrykit.roles", "agentrykit.templates", "agentrykit.templates.answers", "agentrykit.templates.cloud"]
 
 [tool.setuptools.package-data]
 agentrykit = ["roles/*.md", "templates/*", "templates/*/*"]

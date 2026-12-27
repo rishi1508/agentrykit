@@ -867,8 +867,8 @@ def build_home_command(home: Path, name: str, agent: str, *, model: str = "opus"
 
 def _kit_pythonpath() -> str:
     kit = str(Path(__file__).resolve().parent.parent)
-    cur = os.environ.get("PYTHONPATH", "")
-    return kit if not cur else f"{kit}{os.pathsep}{cur}"
+    cur = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    return os.pathsep.join([kit] + [x for x in cur if x and x != kit])     # once: each start would add it again
 
 
 def mode47_env() -> dict[str, str]:

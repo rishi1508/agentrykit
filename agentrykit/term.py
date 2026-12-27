@@ -3,6 +3,7 @@ truncation, short ages, local clock times, and colour that is off for pipes, NO_
 from __future__ import annotations
 
 import datetime as _dt
+import functools
 import os
 import re
 import sys
@@ -31,6 +32,7 @@ def safe_text(text, lines: bool = True) -> str:
     return "".join(c for c in s if c in keep or not (c < " " or "\x7f" <= c <= "\x9f"))
 
 
+@functools.lru_cache(maxsize=4096)
 def _cw(c: str) -> int:
     if unicodedata.combining(c) or unicodedata.category(c) in ("Mn", "Me", "Mc", "Cf"):
         return 0                # marks and joiners sit on their letter (Devanagari signs, ZWJ): no column of their own
@@ -39,7 +41,8 @@ def _cw(c: str) -> int:
 
 def width(s: str) -> int:
     """Columns `s` takes on screen (escape sequences take none)."""
-    return sum(_cw(c) for c in _ESC.sub("", s))
+    s = _ESC.sub("", s)
+    return len(s) if s.isascii() else sum(_cw(c) for c in s)
 
 
 def clip(s: str, n: int) -> str:

@@ -186,7 +186,11 @@ Commands the kit runs. Empty = not available.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `commands.gate` | str | `""` | Must exit 0 for `ak merge` to land; runs under the merge lock (empty = no gate). |
+| `commands.gate_own_turn` | bool | `false` | The gate command takes the machine's gate slot itself (`ak slot run`) for what it runs here, so ak merge holds none meanwhile: for a gate that mostly runs elsewhere (ak cloud run). Its wait for a slot then counts in commands.gate_timeout_min. |
 | `commands.gate_timeout_min` | int | `60` | Gate is killed and the merge refused after this many minutes. |
+| `commands.main_check_branch` | str | `""` | The branch the main check tests, when work collects on another one than project.main_branch, e.g. an integration branch (empty = main). |
+| `commands.night_run` | bool | `true` | With [home] full_test_hours: the watcher starts the night's full run (false = you start it yourself, with `ak slot run`). |
+| `commands.full_tests` | list | `[]` | Commands that run the whole test suite but do not look like it, such as a script's name (part of the command, * allowed): `ak slot run` holds them to [home] full_test_hours. |
 | `commands.gate_inputs` | list | `[]` | More files the gate reads (globs, `**` = any folders): a branch changing one lands only with the owner. Added to what the gate and setup commands name (their scripts, package.json and lock files, pyproject.toml, conftest.py, Makefile). |
 | `commands.test` | str | `""` | Full test command. |
 | `commands.targeted_test` | str | `""` | Run a few tests; {files} is replaced by paths (shown to roles). |
@@ -379,6 +383,19 @@ How reports read
 | `report.style` | str | `"plain"` | plain = short sentences, no jargon; short = terse bullets; detailed = full. One of: plain, short, detailed. |
 | `report.daily_cost_line` | bool | `true` | Post one $/merge and $/ticket line a day. |
 
+### [cloud]
+
+Heavy test jobs on Claude's cloud machines (ak cloud run)
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `cloud.enabled` | bool | `false` | `ak cloud run <job>` may send the committed code of this project to one of Claude's own cloud machines and run the jobs of .agentrykit/cloud.toml there. Off = it always answers 75: run it here. |
+| `cloud.github_owners` | list | `[]` | GitHub accounts whose code may go there. Every git remote of the repository must be github.com/<one of them>; any other git host is always refused, and none too unless cloud.own_root fits. |
+| `cloud.own_root` | str | `""` | For a repository without any git remote: the full id of its first commit (`git rev-list --max-parents=0 HEAD`). Its code may go there only when its whole history grew from that one commit; with a remote this is not looked at (empty = no remote is refused). |
+| `cloud.max_runs` | int | `2` | Cloud runs of this project at once. |
+| `cloud.max_week_pct` | int | `85` | No cloud run once the login's weekly limit is this used: a cloud run uses the same limits. |
+| `cloud.max_five_pct` | int | `85` | The same for the 5-hour limit. |
+
 ### [merge]
 
 `ak merge` behaviour
@@ -397,6 +414,7 @@ How reports read
 | `merge.timeout_cooloff_min` | int | `30` | A ticket whose gate timed out stays out of other tickets' batches this long, and its own merge gates it alone meanwhile (0 = off). |
 | `merge.fast_lane_paths` | list | `["docs/**", "*.md"]` | A branch whose every changed file matches these globs (`**` = any folders, `*` stays in one name, so *.md is the top folder only) lands without the gate and without queueing behind gate runs; still rebased, conflict- and owner-checked; protected files and gate inputs never take it. Add e.g. evals/**; [] turns it off. |
 | `merge.full_gate_paths` | list | `["**/migrations/**", "**/schema*", "**/auth/**", "**/permissions/**", "**/terraform/**", "**/infra/**", "**/*.tf"]` | Risky paths: a merge changing one runs the full commands.gate even when commands.gate_slim is set (same globs as fast_lane_paths; protected files and gate inputs always count). Add the project's shared libraries. |
+| `merge.area_tests` | list | `[]` | With [home] full_test_hours: the own tests of a risky area, as "glob => test glob" (more test globs after commas). A change on merge.full_gate_paths whose files all match one runs commands.gate_slim plus these tests instead of the full gate. |
 | `merge.slim_test_dirs` | list | `[]` | Opt-in: commands.gate_slim's {files} also names the tracked files under these folders (e.g. ["tests"]) whose text contains a changed file's path as a string (grep -lF) or import a changed Python module (src/a/b.py: a.b), so the tests that name or import a changed file run too. [] = off. |
 | `merge.slim_test_cap` | int | `30` | With merge.slim_test_dirs: a changed path named by more than this many files adds none of them (too common to pick tests by). |
 | `merge.rebase_retries` | int | `2` | If main moves while the gate runs, rebase and gate again this many times. A move whose commits touch only fast-lane paths or none of the ticket's (train's) files lands on the green run without another; one that touches them re-runs only the tests of what landed (commands.gate_slim on its paths, else the tests naming them), a full gate only for a risky path. |
@@ -433,6 +451,8 @@ The PreToolUse guard hook
 | `guard.edit_kit_roles` | list | `["assistant", "lead"]` | Roles whose chats may edit the kit's own code, the guard and .agentrykit/config.toml (a worker may still edit them inside its own AgentryKit worktree). |
 | `guard.force_push_refs` | list | `[]` | Scratch branches a chat may force-push or delete (git push --force, --force-with-lease, +ref, --delete, :ref), even in 47 mode; short names or refs/heads/<name>, globs ok (e.g. ["main-check"]). Every other force push is blocked: it can destroy merged work on a shared branch. |
 | `guard.lead_releases` | bool | `false` | A worker chat (any role but guard.trusted_roles and the main chat) may push only main and may not start, retry, play or cancel CI pipelines or jobs (glab, gh, the GitLab/GitHub API, CI connector tools), even in 47 mode; each attempt is logged (guard.release_blocked) and told to the top chat. For projects whose rules keep releases for the lead. |
+| `guard.heavy_queue` | bool | `true` | Refuse a heavy test or build run (guard.heavy_words) that a chat starts outside ak slot run, with the corrected line to copy, even in 47 mode. A few named test files, --help/--list and jobs already inside a slot or the gate pass. |
+| `guard.heavy_words` | list | `["vitest", "gradle", "playwright", "pytest"]` | The programs guard.heavy_queue counts as heavy, also through npm/pnpm/yarn scripts, npx and python -m; another name (e.g. "jest") is heavy unless it names a few test files. |
 | `guard.extra_allow_paths` | list | `[]` | Extra folders a chat may write to outside its worktree (a leading ~ is expanded). |
 
 ### [channel]
@@ -482,6 +502,8 @@ Memory and disk guard, renderer guard, site watch, crash recovery, idle watch, u
 | `watchdogs.mem_every_sec` | int | `20` | Memory guard: seconds between checks. |
 | `watchdogs.mem_warn_gb` | float | `8.0` | Memory guard: warn when available RAM stays under this (2 readings in a row). |
 | `watchdogs.mem_crit_gb` | float | `5.0` | Memory guard: CRITICAL post under this much available RAM. |
+| `watchdogs.mem_early_gb` | float | `4.0` | Memory guard: under this much available RAM, one line to the top chat of the project whose chat uses the most, naming its program (0 = off). |
+| `watchdogs.mem_early_repost_min` | int | `15` | Memory guard: minutes before that line is said again (sooner when another GB is gone). |
 | `watchdogs.mem_psi_some` | int | `30` | Memory guard: post when tasks stalled on memory this % of the last 10 s (PSI some). |
 | `watchdogs.mem_psi_full` | int | `5` | Memory guard: post when everything stalled on memory this % of the last 10 s (PSI full). |
 | `watchdogs.mem_repost_min` | int | `10` | Memory guard: minutes before the same alarm is posted again. |

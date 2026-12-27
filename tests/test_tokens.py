@@ -6,6 +6,7 @@ import time
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agentrykit import tokens
 from agentrykit._ccommon import iso, now
@@ -235,6 +236,37 @@ class TokensTest(unittest.TestCase):
         self.assertIn("no merges", out)
         code, out = self.run_cli("--since", "yesterday-ish", "--dir", str(self.proj))
         self.assertEqual(code, 2)
+
+    def test_old_lines_are_skipped_undecoded_and_each_sessions_first_reply_stays(self):
+        import datetime as dt
+        z = lambda h: (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%S.000Z")  # noqa: E731
+        f = self.proj / "long.jsonl"
+        rows = [user("l", "acme-app Developer · T-77 go", z(90)), asst("l", "o1", "claude-opus-5-5", z(90), i=7),
+                *(asst("l", f"o{n}", "claude-opus-5-5", z(80), i=1) for n in range(2, 9)),
+                asst("other", "x1", "claude-opus-5-5", z(80), i=9),          # the first of another session: kept
+                asst("l", "new", "claude-opus-5-5", z(1), i=5), asst("other", "x2", "claude-opus-5-5", z(1), i=5)]
+        f.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+        real, seen = json.loads, []
+        tokens._FILES.clear()
+        with mock.patch.dict(tokens._KEEP, sec=0.0), \
+                mock.patch.object(tokens.json, "loads", side_effect=lambda s: seen.append(s) or real(s)):
+            got = [r for r in tokens.scan([self.proj], since="24h") if r["session"] in ("l", "other")]
+        self.assertEqual([(r["id"], r["first_ctx"]) for r in got], [("new", None), ("x2", None)])
+        self.assertEqual({r["ticket"] for r in got if r["session"] == "l"}, {"T-77"})
+        self.assertFalse([s for s in seen if '"o5"' in s])
+
+    def test_a_second_copy_of_a_chat_is_not_read_and_changes_nothing(self):
+        a, b = self.proj / "moved.jsonl", self.proj / "old" / "moved.jsonl"
+        rows = [user("m", "acme-app Developer · T-9 go", ts(3))] + [
+            asst("m", f"c{n}", "claude-opus-5-5", ts(2), i=n) for n in range(60)]
+        write(a, rows)
+        write(b, rows[:40])
+        write(self.proj / "third" / "moved.jsonl", [user("n", "another chat of that name", ts(3))] + rows[1:40])
+        whole = tokens.scan([self.proj], since="24h")
+        tokens._FILES.clear()
+        with mock.patch.object(tokens, "COPY_MIN", 1):
+            self.assertEqual(tokens._copies([a, b, self.proj / "third" / "moved.jsonl"], None), {b})
+            self.assertEqual(tokens.scan([self.proj], since="24h"), whole)
 
     def test_transcript_dirs_prefix(self):
         nested = self.proj.parent / (tokens.slug(self.root) + "--worktrees-t1")

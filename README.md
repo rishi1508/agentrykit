@@ -68,7 +68,8 @@ The longer walk-through is [QUICKSTART](docs/QUICKSTART.md) (15 minutes).
   writes the tickets, follows them and asks you only what is yours to decide. [MULTI-PROJECT](docs/MULTI-PROJECT.md).
 - `ak` inside a project opens that project's cockpit: its assistant, the board and the workers.
 - `ak add "..."` files a ticket, `ak board list` shows them, `ak answer` replies to one that waits for you.
-- `ak home down` closes Home, `ak down` closes a project; tickets and chats are kept.
+- `ak home down` closes Home, `ak down` closes a project; tickets and chats are kept. A closed
+  project stays closed until something new comes in: a message, a new ticket.
 - Your own standing rules for Home go in `~/.config/agentrykit/roles/main.md`, for every project's chats in
   `~/.config/agentrykit/roles/_all.md`. They stay on your machine.
 
@@ -78,6 +79,19 @@ optional and off: [ADDONS](docs/ADDONS.md). Your own commands and checks: [PLUGI
 
 `ak self-update --check` says whether a new version waits; `ak self-update` brings a clone up to date (fast-forward
 only, only when you run it). Your settings, boards and chats live outside the clone and are not touched.
+
+## Tests on a computer you also work on
+
+Several chats that test at once can make a computer slow. The queue is on; the rest is off until you set it:
+
+- `ak slot run -- <command>` puts a heavy test or build in a queue; the guard sends a chat that starts one directly there.
+- `[home] one_heavy_run = 1` lets one heavy run go at a time on the whole machine; `one_run_in_use_min = 15` holds it
+  to one while you are at the keyboard, when `one_heavy_run` allows two (GNOME only).
+- `[home] full_test_hours = "2-8"` keeps whole test suites for the night; by day a merge runs the changed piece's tests.
+- `ak load` and the pane under the board show what CPU and memory go to: tests, chats, the kit itself, other programs.
+- `ak cloud run` can send a test job to one of Claude's cloud machines. It is off; read what leaves your computer first.
+
+Details: [SAFETY](docs/SAFETY.md), [CONFIG](docs/CONFIG.md#cloud).
 
 ## Usage bars
 
@@ -104,8 +118,8 @@ On each of them the kit installs from a clone or as a wheel with `pipx` (see Ins
 
 - **Issue trackers:** GitHub Issues only (`ak board sync`). No Linear or Jira; write those tickets with `ak add`.
 - **Models:** Claude Code only. Other models and agent CLIs are not supported.
-- **Schedules:** no scheduled or recurring tickets and no "start after" dates; a ticket runs when a chat is free.
-  Park it (`ak set T-n --status parked`) and requeue it when it is due, or use cron to run `ak add`.
+- **Schedules:** no recurring tickets; use cron to run `ak add`. One ticket can wait: `ak board set T-n --status parked`
+  with `--until-time`, `--until-ticket` or `--until-file` puts it back in the queue by itself when that has come.
 
 ## Contributing, security, licence
 

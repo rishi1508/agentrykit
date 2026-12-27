@@ -97,6 +97,15 @@ def live_chat(state: Path, cfg: dict, role: str, ticket: str = "", env: dict[str
     return open_elsewhere(dirs, sid)
 
 
+def transcript_of(state: Path, cfg: dict, role: str, cwd, env: dict[str, str] | None = None) -> Path | None:
+    """The newest transcript of the role's own chat; None: it has no chat yet."""
+    if not chat_file(state, role).is_file():
+        return None
+    sid, dirs, _ = _chat_dirs(state, cfg, role, "", dict(os.environ if env is None else env))
+    files = [f for f in (transcript(a, cwd, sid) for a in dict.fromkeys(dirs)) if f.is_file()]
+    return max(files, key=lambda f: f.stat().st_mtime, default=None)
+
+
 def new_chat(state: Path, key: str, sid: str = "") -> str:
     """Give `key` a new session id (`sid`, else a fresh one); the old one is appended to `<chat file>.old`."""
     f = chat_file(state, key)

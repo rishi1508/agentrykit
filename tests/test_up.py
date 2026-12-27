@@ -1,7 +1,11 @@
 import contextlib
 import io
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
+from agentrykit import board as B
 from agentrykit import up as U
 from agentrykit.cli import build_parser
 
@@ -69,7 +73,11 @@ class UpTest(unittest.TestCase):
     def down(self, stopper, rc=0):
         seen, out, err = [], io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = U.down(run=lambda argv: seen.append(argv) or rc, stopper=stopper)
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(B, "kit_state_dir", return_value=Path(d)):
+                code = U.down(run=lambda argv: seen.append(argv) or rc, stopper=stopper)
+                self.closed = U.closed_at(Path(d))
+                U.opened(Path(d))
+                self.assertIsNone(U.closed_at(Path(d)))
         return code, seen, out.getvalue(), err.getvalue()
 
     def test_down_closes_cockpit_then_stops_watcher(self):
@@ -78,6 +86,9 @@ class UpTest(unittest.TestCase):
         self.assertEqual((code, seen), (0, [["cockpit", "down"]]))
         self.assertIn("stopped the watcher", out)
         self.assertEqual(order, ["stop"])
+        self.assertIsNotNone(self.closed, "the machine ticker leaves it closed")
+        self.down(lambda root: "watcher not running", rc=1)
+        self.assertIsNone(self.closed, "the cockpit did not close")
 
     def test_down_when_nothing_runs_is_fine(self):
         self.assertEqual(self.down(lambda root: "watcher not running")[0], 0)

@@ -4,7 +4,7 @@
     ak home rename <name>        # the main chat's name; also typed into the live chat as /rename
     ak home down                 # close the Home session, the ticker and the web server
     ak home panel [--watch N]   # Home's side pane: needs you, working now, Claude left (homepanel.py)
-    ak home say "<msg>" [--from <source>]      # a message for the main chat: typed when quiet, else queued
+    ak home say "<msg>" [--from <source>] [--urgent]   # a message for the main chat: typed when quiet, else queued
 
 First run asks "What should I call your assistant?" and stores `[home] assistant_name` in projects.toml.
 The tmux session `agentrykit-home` has one window `main`: the main chat (role `main`, cwd _home/) on the
@@ -242,9 +242,10 @@ def log_say(entry: dict) -> None:
             fh.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
 
 
-def say(text: str, source: str | None = None) -> str:
+def say(text: str, source: str | None = None, urgent: bool = False) -> str:
     """Send `text` to Home's main chat, the way `ak projects say` sends to a top chat. Returns "typed" or
-    "queued: <why>". Anything already queued goes first: then this one is queued behind it."""
+    "queued: <why>". Anything already queued goes first: then this one is queued behind it. `urgent`: it
+    goes before what is queued, and is tried again here for a while (projects.urgent)."""
     import re
     from agentrykit import _ccommon as K
     from agentrykit import projects as PJ
@@ -255,6 +256,20 @@ def say(text: str, source: str | None = None) -> str:
     if not text:
         raise PJ.ActError("an empty message")
     by = (source or "").strip() or PJ.signer()
+    from agentrykit import asks
+    key = asks.origin()[0]
+
+    def log(after: dict) -> None:
+        log_say({"at": K.iso(), "by": by, "verb": "say", "args": [OUTBOX_ROLE, text], "ticket": "", "before": None,
+                 "after": after, "key": key})
+        asks.said(key, raw)             # which of Home's messages it answers, and what it needs
+    if urgent:
+        def live() -> str:
+            pane = CP.home_pane()
+            return pane["pane"] if pane and not pane["dead"] else ""
+        why = PJ.urgent(OUTBOX_KEY, OUTBOX_ROLE, by, text, live,
+                        lambda f: log({"delivered": "queued", "where": str(f), "urgent": True}), cfg=QUIET_CFG)
+        return f"queued: {why}" if why else "typed"
     box = PJ.home_dir() / "outbox" / OUTBOX_KEY
     box.mkdir(parents=True, exist_ok=True)
     with K.file_lock(box / ".lock"):
@@ -273,18 +288,14 @@ def say(text: str, source: str | None = None) -> str:
                     rec["pending"] = True
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     after = {"delivered": "queued", "where": str(f), "why": why} if why else {"delivered": "typed", "where": pane["pane"]}
-    from agentrykit import asks
-    key = asks.origin()[0]
-    log_say({"at": K.iso(), "by": by, "verb": "say", "args": [OUTBOX_ROLE, text], "ticket": "", "before": None,
-             "after": after, "key": key})
-    asks.said(key, raw)                 # which of Home's messages it answers, and what it needs
+    log(after)
     return f"queued: {why}" if why else "typed"
 
 
 def _cmd_say(a) -> int:
     from agentrykit import projects as PJ
     try:
-        how = say(a.message, a.source)
+        how = say(a.message, a.source, a.urgent)
     except (PJ.ActError, OSError) as e:
         print(f"ak home say: not sent: {e}", file=sys.stderr)
         return 2
@@ -332,7 +343,7 @@ def _cmd(a) -> int:
 
 def _cmd_panel(a) -> int:
     from agentrykit import homepanel
-    return homepanel.run(a.watch)
+    return homepanel.run(a.watch, part="usage" if a.which == "usage" else "")
 
 
 def run_default() -> int:
@@ -417,13 +428,15 @@ def register(sub) -> None:
     q = hs.add_parser("rename", help="rename your assistant (the live chat too)")
     q.add_argument("name")
     q.set_defaults(func=_cmd, action="rename")
-    q = hs.add_parser("panel", help="what Home's side pane shows: what needs you, what is happening, how much Claude is left")
-    q.add_argument("which", nargs="?", choices=("projects", "usage"), help=argparse.SUPPRESS)   # an older Home's panes
+    q = hs.add_parser("panel", help="what Home's side pane shows: what needs you, what is happening, how much Claude is left, how busy the computer is")
+    q.add_argument("which", nargs="?", choices=("projects", "usage"),        # projects: an older Home's pane
+                   help="usage: only how much Claude is left and how busy the computer is (the pane under every project's board)")
     q.add_argument("--watch", type=float, default=0, help="refresh every N seconds")
     q.set_defaults(func=_cmd_panel)
     q = hs.add_parser("say", help="message the Home chat: typed when it is quiet, else queued for the ticker")
     q.add_argument("message")
     q.add_argument("--from", dest="source", metavar="<source>", help="sign it [<source>] (default: who runs it)")
+    q.add_argument("--urgent", action="store_true", help="not typed at once: tried again every few seconds for 30 s, then first in line at the ticker")
     q.set_defaults(func=_cmd_say)
     # a grey Home tab's pane (agentrykit.apex); no help= keeps it out of `ak home --help` (SUPPRESS prints there)
     q = hs.add_parser("placeholder")

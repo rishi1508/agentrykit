@@ -208,14 +208,18 @@ def _asking(text: str) -> list[str]:
 def _nothing_needed(text: str) -> bool:
     """Does the text itself say that nothing is needed? Not "nothing else", "nothing until 18:00", "nothing but"."""
     says = re.compile(rf"(?:nothing|no one|nobody)(?: new| here)? (?:needs|(?:is )?needed (?:from|by)) (?:you|{_people()})\b"
-                      r"|(?:nothing|no action)(?: is)? needed(?: here| now)?(?=\W*$)", re.I)
+                      r"|(?:nothing|no action)(?: is)? needed(?: here| now)?(?=\W*$)"
+                      rf"|(?:there(?:'s| is) )?nothing(?: here| new| left)?(?: for (?:you|{_people()}))? to do(?: here| now)?(?=\W*$)"
+                      rf"|(?:\w[^,]{{0,20}}, )?nothing to do(?: for (?:you|{_people()}))?(?: here| now)?(?=\W*$)", re.I)
     limits = re.compile(r"\b(?:until|till|before|except|unless|but|besides|apart|other than|only|yet)\b", re.I)
     return any(says.match(p) and not limits.search(p) for p in _sentences(text))
 
 
 def _only_waits(sentence: str, now: _dt.datetime) -> bool:
     """Something waits, without a request to anybody and without a time: all that "nothing needs you" can cover."""
-    return bool(re.search(r"\bwait(?:s|ing)?\b", sentence, re.I)) and not until_time(sentence, now) and not re.search(
+    later = (re.search(r"\b(?:after|not before)\b", sentence, re.I)       # it starts then, it does not run out then
+             and not re.search(r"\bby\b", sentence, re.I))
+    return bool(re.search(r"\bwait(?:s|ing)?\b", sentence, re.I)) and (later or not until_time(sentence, now)) and not re.search(
         r"\?|\bplease\b|\bI need\b|\b(?:must|should|has to|have to|needs? to)\b", sentence, re.I)
 
 

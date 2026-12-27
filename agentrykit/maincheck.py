@@ -49,7 +49,7 @@ import sys
 import time
 from pathlib import Path
 
-from agentrykit import gatescript, trust
+from agentrykit import gatescript, nightly, slots, trust
 from agentrykit._ccommon import cfg_get, file_lock, git, load_config, log_event, read_events, state_dir
 
 NICE = 10
@@ -83,8 +83,11 @@ def _save(root: Path, d: dict) -> None:
 
 
 def command(root: Path, cfg: dict) -> str:
-    cmd = str(cfg_get(cfg, "commands.main_check", "") or "")
-    return cmd if cmd and trust.allowed(root, cfg, "commands.main_check") else ""
+    key = "commands.main_check"
+    if not cfg_get(cfg, key, "") and nightly.hours() and cfg_get(cfg, "commands.gate_slim", ""):
+        key = "commands.gate"       # merges run the slim gate, so the full one is the night's run
+    cmd = str(cfg_get(cfg, key, "") or "")
+    return cmd if cmd and trust.allowed(root, cfg, key) else ""
 
 
 def poll_command(root: Path, cfg: dict) -> str:
@@ -154,15 +157,24 @@ def due(root: Path, cfg: dict) -> bool:
     """main moved since the last checked commit by at least commands.main_check_every merges (1: moved at all)."""
     if pending(root, cfg):
         return False
-    main = cfg_get(cfg, "project.main_branch", "main")
+    main = nightly.branch(cfg)
     last = (state(root).get("last") or {}).get("sha", "")
     sha = git("rev-parse", main, cwd=root)
     if sha == last or sha == (state(root).get("unchecked") or {}).get("hold"):
         return False
+    if nightly.hours():         # once a night, however many merges
+        return cfg_get(cfg, "commands.night_run", True) and not _not_tonight(root, cfg)     # nor after a merge
     every = int(cfg_get(cfg, "commands.main_check_every", 1) or 1)
     if every <= 1 or not last:
         return True
     return _merges(root, last, sha) >= every
+
+
+def _not_tonight(root: Path, cfg: dict) -> str:
+    """nightly.refusal, but a run that goes elsewhere (main_check_poll) and could not start in the night is still
+    tried by day: it costs this machine nothing."""
+    late = poll_command(root, cfg) and (state(root).get("unchecked") or {}).get("kind") == "deferred"
+    return "" if late else nightly.refusal(root, cfg)
 
 
 def _merges(root: Path, since: str, sha: str) -> int:
@@ -183,16 +195,24 @@ def _tickets(root: Path, since: str, sha: str) -> list[str]:
 
 
 def check_now(root: Path, cfg: dict) -> dict | None:
-    """One run on main's current commit. None when off or that commit is already checked."""
-    from agentrykit.merge import run_cmd
-    from agentrykit.merge import timed_out as run_cmd_timed_out
+    """One run on main's current commit. None when off or that commit is already checked. A check that runs on this
+    machine waits for the machine's heavy slot first, so it takes the main of when its turn comes; one that
+    only starts a run elsewhere (commands.main_check_poll) does not wait."""
     cmd = command(root, cfg)
     if not cmd:
         return None
-    main = cfg_get(cfg, "project.main_branch", "main")
+    wait = not poll_command(root, cfg)
+    with slots.heavy_turn(root, cfg, "main check", ages=True) if wait else contextlib.nullcontext() as turn:
+        return _check(root, cfg, cmd, {} if turn is None else slots.turn_env())
+
+
+def _check(root: Path, cfg: dict, cmd: str, env: dict) -> dict | None:
+    from agentrykit.merge import run_cmd
+    from agentrykit.merge import timed_out as run_cmd_timed_out
+    main = nightly.branch(cfg)
     sha = git("rev-parse", main, cwd=root)
     st = state(root)
-    if (st.get("last") or {}).get("sha") == sha or pending(root, cfg):
+    if (st.get("last") or {}).get("sha") == sha or pending(root, cfg) or _not_tonight(root, cfg):
         return None
     poll = poll_command(root, cfg)
     wt = state_dir(root) / "main-check-wt"
@@ -205,7 +225,7 @@ def check_now(root: Path, cfg: dict) -> dict | None:
     try:
         git("worktree", "add", "--detach", str(wt), sha, cwd=root)
         with gatescript.prepared(root, cfg, cmd, wt) as c:
-            rc, _tail = run_cmd(c, wt, timeout_min(cfg), log, nice=NICE)
+            rc, _tail = run_cmd(c, wt, timeout_min(cfg), log, nice=NICE, env={**os.environ, **env, "AK_FULL_OK": "main check"})
     finally:
         git("worktree", "remove", "--force", str(wt), cwd=root, check=False)
         shutil.rmtree(wt, ignore_errors=True)
@@ -221,12 +241,14 @@ def check_now(root: Path, cfg: dict) -> dict | None:
                              "started": (t := time.time()), "polled": t, "at": time.strftime("%Y-%m-%d %H:%M")}
             _save(root, st)
             log_event(root, "main_check_started", sha=sha, handle=handle, log=str(log))
+            nightly.record(root, cfg, sha)
             return {"sha": sha, "result": "pending", "handle": handle, "log": str(log)}
     if poll and not timed:    # the start failed or printed no handle: not red, nothing was checked
         rc = rc or 2
         result = "could not start"     # its own result, posted with the script's last line
     else:
         result = "timeout" if timed else "red" if rc else "green"
+        nightly.record(root, cfg, sha)
     return _finish(root, cfg, st, sha, st.get("last_green", ""), result, rc, log, round(time.monotonic() - t0))
 
 
@@ -408,14 +430,28 @@ def _unchecked(root: Path, cfg: dict, st: dict, sha: str, kind: str, reason: str
 def _escalate(root: Path, cfg: dict, st: dict, at: float) -> None:
     u = st.get("unchecked")
     every = int(cfg_get(cfg, "commands.main_check_every", 1) or 1)
-    if not u or u.get("escalated") or (u.get("merges", 0) < 2 * every
-                                       and at - float(u.get("t") or at) < ESCALATE_HOURS * 3600):
+    late = at - float(u.get("t") or at) if u else 0
+    if not u or u.get("escalated") or (late < ESCALATE_HOURS * 3 * 3600 if nightly.hours()   # the next night too
+                                       else u.get("merges", 0) < 2 * every and late < ESCALATE_HOURS * 3600):
         return
     u["escalated"] = True
     _save(root, st)
     _post(root, cfg, f"**main unchecked** since {u['at']} ({u['merges']} merges, from {u['sha'][:9]}): the main "
                      f"check gave no result ({u['kind']}: {u['reason']}). Red tests can land unseen; fix what stops "
                      f"it (see `ak doctor`).", urgent=True)
+
+
+_night_asked: dict[str, float] = {}
+
+
+def night_once(root: Path, cfg: dict) -> None:
+    """The watcher's duty: start the night's full run when main moved. By day this is one clock look."""
+    now = time.monotonic()
+    if not nightly.night() or now - _night_asked.get(str(root), -1e9) < RETRY_EVERY_SEC:
+        return
+    _night_asked[str(root)] = now
+    if command(root, cfg) and due(root, cfg):
+        start(root, cfg)
 
 
 def unchecked_once(root: Path, cfg: dict, *, at: float | None = None) -> None:
@@ -432,8 +468,7 @@ def unchecked_once(root: Path, cfg: dict, *, at: float | None = None) -> None:
             if not u or at - float(u.get("tick") or 0) < RETRY_EVERY_SEC:
                 return
             u["tick"] = at
-            u["merges"] = _merges(root, u.get("base", ""), git("rev-parse", cfg_get(cfg, "project.main_branch",
-                                                                                    "main"), cwd=root))
+            u["merges"] = _merges(root, u.get("base", ""), git("rev-parse", nightly.branch(cfg), cwd=root))
             _save(root, st)
             _escalate(root, cfg, st, at)
             retry = u.get("kind") == "deferred"

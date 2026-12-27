@@ -73,6 +73,7 @@ def up_headless(no_attach, run, watcher, follow, asked: bool = True) -> int:
     from . import headless as H
     root = B.project_root()
     state = B.kit_state_dir(root)
+    opened(state)
     if asked:
         H.marker(state).parent.mkdir(parents=True, exist_ok=True)
         H.marker(state).write_text(B.now() + "\n")
@@ -125,8 +126,27 @@ def stop_watcher(root) -> str:
     return watcher.stop(root)
 
 
+def _closed_file(state):
+    return state / "closed-at"
+
+
+def closed_at(state):
+    """When `ak down` closed this project; None = it was not, or it was started since."""
+    from . import board as B
+    try:
+        return B.parse_time(_closed_file(state).read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def opened(state) -> None:
+    """The project starts: what `ak down` said no longer counts."""
+    _closed_file(state).unlink(missing_ok=True)
+
+
 def down(run=_run, stopper=stop_watcher) -> int:
-    """Close the cockpit, then stop the watcher by its recorded pid."""
+    """Close the cockpit, then stop the watcher by its recorded pid. The machine ticker then leaves the project
+    closed until somebody sends it something new to do (home_tick.should_start)."""
     rc = run(["cockpit", "down"])
     from . import board as B
     from . import headless as H
@@ -140,6 +160,11 @@ def down(run=_run, stopper=stop_watcher) -> int:
         print(f"warning: watcher not stopped: {e}", file=sys.stderr)
         return rc or 1
     print(msg)
+    if not rc:      # last: what closing itself changed on the board is older than this
+        from .util import atomic_write
+        state = B.kit_state_dir()
+        state.mkdir(parents=True, exist_ok=True)
+        atomic_write(_closed_file(state), B.now() + "\n")
     return rc or (1 if "did not stop" in msg else 0)
 
 

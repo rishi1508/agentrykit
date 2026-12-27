@@ -43,6 +43,8 @@ def up(root: Path, cfg: dict) -> list[str]:
         L.tmux("rename-window", "-t", f"={sess}:{top}", CB.HOME_TAB, check=False)
         names = [CB.HOME_TAB if n == top else n for n in names]
     if CB.HOME_TAB not in names:
+        from agentrykit import up as UP
+        UP.opened(B.kit_state_dir(root, cfg))
         env = _pane_env(root)
         if lead_enabled(cfg):
             name = R.top_chat_name(cfg, root.name)
@@ -60,21 +62,22 @@ def up(root: Path, cfg: dict) -> list[str]:
         pane = L.tmux(*head, "-n", CB.HOME_TAB, "-c", str(root), "-P", "-F", "#{pane_id}", *env, *cmd).strip()
         if lead_enabled(cfg):
             L.tmux("set-option", "-p", "-t", pane, L.OPT_ROLE, top, check=False)
-        _board_pane(root, pane, env)
+        _board_pane(root, pane, env, cfg)
         if sys.stdin.isatty() and sys.stdout.isatty():   # a person ran it; the ticker's restart must not pull
             L.tmux("select-window", "-t", f"={sess}:{CB.HOME_TAB}", check=False)   # anyone off the window they watch
     elif lead_enabled(cfg) and (fixed := repair_top(root, cfg)):
         did += fixed
     elif not _has_board_pane(sess, top):
         env = _pane_env(root)
-        for p, cmd in _top_panes(sess, top):        # the board comes back with its own task box under it:
-            if " ".join(TASK_BOX) in cmd:           # an old box left open would be a second one
+        for p, cmd in _top_panes(sess, top):        # the board comes back with its own pane under it:
+            if _is_lower(cmd):                      # an old one left open would be a second one
                 L.tmux("kill-pane", "-t", p, check=False)
-        _board_pane(root, f"={sess}:{CB.HOME_TAB}", env)
+        _board_pane(root, f"={sess}:{CB.HOME_TAB}", env, cfg)
         did.append("board pane is back")
-    elif not _has_task_box(sess, top) and _board_pane_id(sess, top):
-        _task_box(root, _board_pane_id(sess, top), _pane_env(root))
-        did.append("task box is back")
+    elif not any(_is_lower(cmd) for _, cmd in _top_panes(sess, top)) and _board_pane_id(sess, top):
+        _lower_pane(root, _board_pane_id(sess, top), _pane_env(root), cfg)
+        did.append("the pane under the board is back")
+    did += swap_box(root, cfg)
     if L.ensure_status_window(sess, root, _pane_env(root)):
         did.append("status tab is open (Alt+2)")
     L.own_session(sess, L.project_label(cfg))
@@ -104,38 +107,111 @@ def _pane_env(root: Path) -> list[str]:
 
 
 BOARD_PANE = ("board", "list", "--watch", "5")
-TASK_BOX = ("board", "taskbox")
+TASK_BOX = ("board", "taskbox")                             # under the board when no top chat takes tasks
+METER = ("home", "panel", "usage", "--watch", "5")          # under it else: Claude left and this computer
 BOARD_TITLE = "Your tasks"
 BOX_TITLE = "Mode (⇧Tab) · new task"
 
+# The home tab's right side: (columns, rows of the pane under the board), by the window's size. The chat takes the rest.
+WIDE_AT, TALL_AT = 160, 40
+SIDE_W, BOARD_W = 37, 24        # as wide as Home's own side pane; 24 in a narrow window (chat 109 of 134)
 
-BOARD_W = 24     # home tab: the board and task box 24 columns wide, the chat takes the rest (109 at 134)
+
+def side(window_w: int, window_h: int, meter: bool = True) -> tuple[int, int]:
+    if not meter:
+        return BOARD_W, 9
+    wide = window_w >= WIDE_AT
+    return SIDE_W if wide else BOARD_W, (16 if wide else 18) if window_h >= TALL_AT else 10
+
+
+def _window(target: str) -> tuple[int, int]:
+    f = L.tmux("display-message", "-p", "-t", target, "#{window_width} #{window_height}", check=False).split()
+    return (int(f[0]), int(f[1])) if len(f) == 2 and all(x.isdigit() for x in f) else (0, 0)
 
 
 def chat_width(target: str) -> str:
     """Columns for the top chat left of the board in `target`'s window: all but the board and its border."""
-    w = L.tmux("display-message", "-p", "-t", target, "#{window_width}", check=False).strip()
-    return str(max(int(w) - BOARD_W - 1, int(w) // 2)) if w.isdigit() else "80%"
+    w, h = _window(target)
+    return str(max(w - side(w, h)[0] - 1, w // 2)) if w else "80%"
 
 
-def _board_pane(root: Path, target: str, env: list[str]) -> None:
-    """The live board on the right (24 columns), the task box under it (9 rows)."""
-    bp = L.tmux("split-window", "-h", "-d", "-l", str(BOARD_W), "-t", target, "-c", str(root), "-P", "-F", "#{pane_id}",
-                *env, sys.executable, "-m", "agentrykit", *BOARD_PANE).strip()
+def _board_pane(root: Path, target: str, env: list[str], cfg: dict) -> None:
+    """The live board on the right, and under it how much Claude is left and how busy the computer is."""
+    bp = L.tmux("split-window", "-h", "-d", "-l", str(side(*_window(target), lead_enabled(cfg))[0]), "-t", target, "-c", str(root),
+                "-P", "-F", "#{pane_id}", *env, sys.executable, "-m", "agentrykit", *BOARD_PANE).strip()
     if bp:
         L.tmux("select-pane", "-t", bp, "-T", BOARD_TITLE, check=False)
-        _task_box(root, bp, env)
+        _lower_pane(root, bp, env, cfg)
 
 
-def _task_box(root: Path, board_pane: str, env: list[str]) -> None:
-    box = L.tmux("split-window", "-v", "-d", "-l", "9", "-t", board_pane, "-c", str(root), "-P", "-F",
-                 "#{pane_id}", *env, sys.executable, "-m", "agentrykit", *TASK_BOX).strip()
-    if box:
-        L.tmux("select-pane", "-t", box, "-T", BOX_TITLE, check=False)
-        # tmux spreads a window resize over every pane, so a cockpit made at 80 columns and shown at 200 would get a
-        # 84-column board; it stays 24 x (rest, 9) at any size. Only a resize re-applies it: a drag stays.
-        L.tmux("set-hook", "-w", "-t", board_pane, "window-resized",
-               f"resize-pane -t {board_pane} -x {BOARD_W} ; resize-pane -t {box} -y 9", check=False)
+def _lower_pane(root: Path, board_pane: str, env: list[str], cfg: dict) -> None:
+    meter = lead_enabled(cfg)
+    pane = L.tmux("split-window", "-v", "-d", "-l", str(side(*_window(board_pane), meter)[1]), "-t", board_pane, "-c", str(root),
+                  "-P", "-F", "#{pane_id}", *env, sys.executable, "-m", "agentrykit", *(METER if meter else TASK_BOX)).strip()
+    if pane:
+        if not meter:                   # the meter names itself: the mode is its title
+            L.tmux("select-pane", "-t", pane, "-T", BOX_TITLE, check=False)
+        _keep_sizes(board_pane, pane, meter)
+
+
+def _keep_sizes(board_pane: str, pane: str, meter: bool) -> None:
+    """tmux spreads a window resize over every pane, so a cockpit made at 80 columns and shown at 200 would get a
+    84-column board; the right side keeps its size (`side`) at any window's. Only a resize re-applies it: a drag stays."""
+    size = lambda w, h: (f"resize-pane -t {board_pane} -x {w} ; resize-pane -t {pane} -y {h}")  # noqa: E731
+    if not meter:
+        hook = size(*side(0, 0, False))
+    else:
+        by_height = lambda w: (f'if-shell -F -t {board_pane} "#{{e|>=:#{{window_height}},{TALL_AT}}}" '  # noqa: E731
+                               f'{{ {size(*side(w, TALL_AT))} }} {{ {size(*side(w, 0))} }}')
+        hook = (f'if-shell -F -t {board_pane} "#{{e|>=:#{{window_width}},{WIDE_AT}}}" '
+                f'{{ {by_height(WIDE_AT)} }} {{ {by_height(0)} }}')
+    L.tmux("set-hook", "-w", "-t", board_pane, "window-resized", hook, check=False)
+
+
+def swap_box(root: Path, cfg: dict) -> list[str]:
+    """An older cockpit has the task box under its board: put the meter there, in the same pane, and give
+    the right side its new size. Not while something is typed in the box or its pane is being read."""
+    if not lead_enabled(cfg):
+        return []
+    sess, top = L.session_name(cfg), R.top_role(cfg)
+    board, under = _board_pane_id(sess, top), _top_panes(sess, top)
+    _taller(board, next((p for p, cmd in under if " ".join(METER[:3]) in cmd), ""))
+    box = next((p for p, cmd in under if " ".join(TASK_BOX) in cmd), "")
+    if not board or not box or not _box_at_rest(box):
+        return []
+    L.tmux("respawn-pane", "-k", "-t", box, "-c", str(root), *_pane_env(root), sys.executable, "-m", "agentrykit", *METER, check=False)
+    _keep_sizes(board, box, True)
+    w, h = side(*_window(board))
+    L.tmux("resize-pane", "-t", board, "-x", str(w), check=False)
+    L.tmux("resize-pane", "-t", box, "-y", str(h), check=False)
+    return ["Claude left and this computer now stand under the board"]
+
+
+def _taller(board: str, meter: str) -> None:
+    """The computer has two parts more; a meter opened before that gets the rows for them."""
+    if not board or not meter:
+        return
+    h = side(*_window(board))[1]
+    if L.tmux("display-message", "-p", "-t", meter, "#{pane_height}", check=False).strip() == str(h - 2) and h > 10:
+        _keep_sizes(board, meter, True)
+        L.tmux("resize-pane", "-t", meter, "-y", str(h), check=False)
+
+
+def _box_at_rest(box: str) -> bool:
+    from agentrykit.taskbox import PROMPT
+    if L.tmux("display-message", "-p", "-t", box, "#{pane_in_mode}", check=False).strip() == "1":
+        return False
+    shown = L.tmux("capture-pane", "-p", "-t", box, check=False)
+    return not shown.rpartition(PROMPT.strip())[2].strip() if PROMPT.strip() in shown else not shown.strip()
+
+
+def _is_lower(cmd: str) -> bool:
+    """The pane under the board: the meter, or the task box."""
+    return " ".join(TASK_BOX) in cmd or " ".join(METER[:3]) in cmd
+
+
+def _is_side(cmd: str) -> bool:
+    return " ".join(BOARD_PANE[:3]) in cmd or _is_lower(cmd)
 
 
 def _top_panes(sess: str, top: str) -> list[tuple[str, str]]:
@@ -160,10 +236,6 @@ def _board_pane_id(sess: str, top: str) -> str:
     return next((p for p, cmd in _top_panes(sess, top) if " ".join(BOARD_PANE[:3]) in cmd), "")
 
 
-def _has_task_box(sess: str, top: str) -> bool:
-    return any(" ".join(TASK_BOX) in cmd for _, cmd in _top_panes(sess, top))
-
-
 # ---------------------------------------------------------------- the top chat comes back in place
 
 CLOSING_OPT = "@ak_closing"     # set on the top window by the idle close: its chat is going away on purpose
@@ -182,8 +254,8 @@ def _panes(sess: str) -> list[dict]:
 
 
 def is_top_chat(p: dict, top: str) -> bool:
-    """A pane running the top role's own chat (not the board, the task box or a worker)."""
-    if p.get("ticket") or " ".join(BOARD_PANE[:3]) in p["pane_start_command"] or " ".join(TASK_BOX) in p["pane_start_command"]:
+    """A pane running the top role's own chat (not the board, the pane under it or a worker)."""
+    if p.get("ticket") or _is_side(p["pane_start_command"]):
         return False
     return p.get("role") == top or f"agentrykit launch {top} " in p["pane_start_command"] + " "
 
@@ -287,7 +359,7 @@ def wake_stopped(cfg: dict) -> list[str]:
         if p["pane_dead"] == "1" or ("claude" not in p["pane_current_command"]
                                      and "agentrykit launch " not in p["pane_start_command"]):
             continue
-        if " ".join(BOARD_PANE[:3]) in p["pane_start_command"] or " ".join(TASK_BOX) in p["pane_start_command"]:
+        if _is_side(p["pane_start_command"]):
             continue
         stopped = _proc_state(p["pane_pid"]) == "T"
         if not stopped:
@@ -314,6 +386,7 @@ def keep_top(root: Path, cfg: dict, now: float | None = None) -> list[str]:
     did = wake_stopped(cfg)
     if not lead_enabled(cfg):
         return did
+    did += swap_box(root, cfg)
     now = time.time() if now is None else now
     f = B.kit_state_dir(root, cfg) / "watch" / "top-restarts.json"
     try:
@@ -400,7 +473,8 @@ def status(root: Path, cfg: dict) -> str:
     lines += [f"  {w['pane']}  {w['ticket']:7} {w['role']:10} {w.get('account') or '-'}  {w.get('name', '')}"
               for w in workers] or ["  (none)"]
     from agentrykit import budget
-    lines[3:3] = [budget.status_line(root, cfg, state)] + budget.ticket_lines(root, cfg, state)
+    from agentrykit import cloud
+    lines[3:3] = [budget.status_line(root, cfg, state)] + budget.ticket_lines(root, cfg, state) + cloud.status_lines(root)
     sock = L.socket_problem()
     if sock:
         lines.insert(2, f"WARNING: {sock}")

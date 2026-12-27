@@ -118,7 +118,8 @@ lead, workers, and Home's main chat when it is the machine default) then gets:
 
 - the full tool set, your own settings (user hooks, plugins, skills, memory), the account's connectors;
 - no permission prompts, no OS sandbox, and no idle close of the top chat;
-- a guard that allows everything: push, deploy, secrets, sends, `git` on main, killing processes.
+- a guard that allows everything: push, deploy, secrets, sends, `git` on main, killing processes. One rule about
+  the machine, not about trust, stays: heavy runs go through the queue (below).
 
 | Turn it on | Command (in your own terminal) |
 |---|---|
@@ -136,7 +137,15 @@ starts a run token from that folder; a chat cannot mint one, and a command that 
 refused outside 47 mode. A running chat keeps the mode it started with: restart it (or close the cockpit and
 open it again) after switching. Strict mode (a separate Unix user) is not lifted by 47 mode.
 
-In 47 mode the assistant or lead chat has no kit blocker at all (whoever sets that permission mode
+Heavy runs go through the queue, in every mode and for every chat: a command that starts whole-suite `vitest` or
+`pytest`, `playwright test` or a `gradle` build, test, assemble or lint on its own is refused, with the
+`ak slot run -- ...` line to copy. Up to five named test files run directly. Script files are not looked into.
+A release is never held up: `gradle` release builds (`assembleRelease`, `bundleRelease`) pass, and
+`AK_HEAVY_OK="why"` in front of any command lets it through and logs it (`guard.heavy_ok` in `state/events.jsonl`:
+command, chat, ticket, reason). An empty reason does not count.
+`guard.heavy_queue = false` turns it off; `guard.heavy_words` is the list of programs.
+
+Apart from that, in 47 mode the assistant or lead chat has no kit blocker at all (whoever sets that permission mode
 accepts the risk): every owner verb runs for it, `ak answer`, `ak review --approve`,
 `ak merge --accept-main` and `--sync-remote`, `ak trust`, `ak config set`
 and `ak profile set` of any key (approvals.*, channel.enabled), `ak roles set`, `ak strict`, plugins and the web
@@ -304,6 +313,29 @@ are no per-person permissions yet.
   further full run. A failure it cannot re-run alone (a collection error naming no test id), more than 5 failed
   tests, a red with every ticket, or a red only with two tickets together bisects as before; `merge.bisect = false`
   turns this off too.
+- `[home] one_heavy_run = 1` lets one heavy test run go at a time on the whole machine: gates, `ak slot run` heavy
+  jobs and main checks that run here. Order: P0, a main check that waited 2 hours, the nearest `ak slot deadline`, ticket priority, arrival. Tests started
+  without `ak slot run` are not seen by it.
+  `= 2` lets a second one go beside it, when it is another project's and 8 GB of memory are free. While
+  no other project waits, the second may be the same project's, from another ticket and checkout. A ticket waits once:
+  a second `ak slot run` of it is refused with one line while the first waits; `--replace` ends that one and takes its place.
+- `[home] short_lane_min = 3` opens a short lane beside that one run: a job whose last successful run took at
+  most 3 minutes need not wait for the heavy one; without a successful run it does, except
+  that a new command naming its test files may go in once, however that ends. Projects take turns, before
+  priority. One at a time on the machine, two test workers, closed while less than 8 GB (or `limits.mem_floor_gb`, if
+  more) of memory is free. A run that passes 8 minutes in it goes on, but the next one may start beside it, and its
+  command waits in the normal line from then on.
+  A run with `--max-hold` over 8 minutes says itself that it is long and stays out.
+- `[home] one_run_in_use_min = 15`: while somebody touched this computer's keyboard or mouse in the last 15 minutes, one
+  run goes at a time in all, short ones included. Runs that already go are not stopped, and everybody keeps their place
+  in the queue. Read from GNOME; where that is not possible the computer counts as in use.
+- Everything `ak slot run` starts runs at nice 19 (inside a merge gate: at the gate's own `limits.gate_nice`).
+- `[home] full_test_hours = "2-8"` runs whole test suites only at night: once per project, when something was merged,
+  started by the watcher (`commands.main_check`, else `commands.gate`; on `commands.main_check_branch` when work
+  collects elsewhere than main; `commands.night_run = false`: you start it yourself, each suite once). By day `ak slot run` refuses them with a line
+  saying why; `--full-ok "why"` is for a rollback or a repair of something badly broken live, and is logged. A merge
+  runs `commands.gate_slim`; a change on `merge.full_gate_paths` runs it too, with that area's tests from
+  `merge.area_tests`, and the full gate only when no entry there covers the changed file.
 - A chat never holds a worker slot just to wait for the gate: `ak merge --park` (the developer role's
   merge step) parks the ticket when the gate is busy and a detached `ak merge` waits in its place; the chat exits 7
   and retires. Green sets review with the chat's `--note`; red, a conflict, a refusal or a timeout requeues the

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -117,6 +118,16 @@ HOME_FIELDS: dict[str, tuple] = {
     "max_gates": ("int", 2, 1, 16, "Merge gates at once on this machine, all projects together; a gate over it waits "
                   "(queue time, not counted in commands.gate_timeout_min). While the load is over the core count, 1; "
                   "waiters go by ticket priority, P0 first"),
+    "one_heavy_run": ("int", 0, 0, 2, "2 = a second one beside it, from another project and with 8 GB of memory free; 1 = one heavy test run at a time on this machine, all projects together: gates, "
+                      "`ak slot run` heavy jobs and main checks that run here; P0 first, then a main check that waited 2 h, then the nearest deadline "
+                      "(ak slot deadline), then ticket priority (max_gates then counts for nothing)"),
+    "full_test_hours": ("str", "", None, None, "Whole test suites run only between these hours, e.g. 2-8: once a night "
+                        "per project, when something was merged; merges run the changed piece's tests (\"\" = off)"),
+    "short_lane_min": ("int", 0, 0, 10, "With one_heavy_run: a test run that takes at most this many minutes may run "
+                       "beside the heavy one, one at a time on the machine, while memory is free (0 = off)"),
+    "one_run_in_use_min": ("int", 0, 0, 240, "With one_heavy_run: while somebody used this computer's keyboard or mouse in "
+                           "the last so many minutes, one test run at a time in all, short ones included (GNOME; where it "
+                           "cannot be read, always; 0 = off)"),
     "stall_alarm_min": ("int", 15, 0, 1440, "DM the owner on Slack (add-on) when a message has waited this many minutes "
                         "for Home's main chat (a dialog there blocks typing; 0 = never)"),
     "stall_realert_min": ("int", 120, 0, 1440, "while a chat's queue stays stuck, DM the owner again this often, "
@@ -137,6 +148,10 @@ def _home_parse(key: str, text: str):
     if typ == "str":
         if any(c in text for c in "\n\r\"\\") or len(text) > 40:
             raise RegistryError(f"{key}: one short line, no quotes or backslashes (at most 40 characters)")
+        if key == "full_test_hours" and text:
+            m = re.fullmatch(r"(\d{1,2})-(\d{1,2})", text)
+            if not m or int(m[1]) > 23 or int(m[2]) > 23 or int(m[1]) == int(m[2]):
+                raise RegistryError("full_test_hours: two different hours from 0 to 23 like 2-8, or empty")
         if key == "browser" and text not in ("", "ardia"):
             raise RegistryError("browser: ardia, or empty")
         return text

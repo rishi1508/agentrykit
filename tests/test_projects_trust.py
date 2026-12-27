@@ -32,7 +32,7 @@ class ProjectsTrustTest(Base):
         R.ensure(self.root)
         self.said = []
         self.p = [mock.patch.dict(os.environ, {T.ENV: ""}),      # c_helpers sets AGENTRYKIT_TRUST=all for others
-                  mock.patch.object(PJ, "say", side_effect=lambda proj, target, text: self.said.append(
+                  mock.patch.object(PJ, "say", side_effect=lambda proj, target, text, fyi: self.said.append(
                       (proj, target, text)) or "typed")]
         for x in self.p:
             x.start()

@@ -71,7 +71,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from agentrykit import gatescript, maincheck, ownerstate, slots, trust
+from agentrykit import gatescript, maincheck, nightly, ownerstate, slots, trust
 from agentrykit._ccommon import (BRANCH_PREFIX, GitError, board_note, cfg_get, git, load_config,
                                  log_event, mem_available_gb, read_events, repo_root, state_dir, ticket_branch,
                                  toplevel)
@@ -183,8 +183,9 @@ def run_cmd(cmd: str, cwd: Path, timeout_min: float, log: Path, *, nice: int = 0
     with idle disk I/O; `tick()` is called every `tick_sec` while it runs (the gate renices other jobs)."""
     log.parent.mkdir(parents=True, exist_ok=True)
     limit = timeout_min * 60 if timeout_min else None
+    apart = slots.own_share(cmd) if nice > 0 else None
     with log.open("w") as fh:
-        p = subprocess.Popen(cmd, shell=True, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT,
+        p = subprocess.Popen(apart or cmd, shell=not apart, cwd=cwd, stdout=fh, stderr=subprocess.STDOUT,
                              start_new_session=True, preexec_fn=_lower(nice) if nice > 0 else None, env=env)
         if nice > 0:
             _idle_io(p.pid)
@@ -380,19 +381,25 @@ def gate_run(cfg: dict, root: Path, cmd: str, cwd: Path, timeout_min: float, log
     counted when it starts: workers' builds are at test_nice by then. With `base`, AK_GATE_BASE = the commit the tree
     was built on, so a script picking tests from `git diff "$AK_GATE_BASE"...HEAD` sees only the tickets it
     gates, not those of a gate it is stacked on. The machine slot is queued by the gated tickets' priority (the
-    tickets _GATE_TICKETS names)."""
+    tickets _GATE_TICKETS names). `commands.gate_own_turn`: no machine slot, commands.gate takes it."""
     name = cfg_get(cfg, "project.name", "") or root.name
     tickets = _GATE_TICKETS.get()
 
     def tick():
         slots.nice_others(root, cfg)
         slots.nice_workers(root, cfg)
-    with slots.machine_gate(f"{name}: {log.stem}", on_wait=_say_machine_wait, project=name, tickets=tickets,
-                            priority=gate_priority(root, tickets)), \
-            gatescript.prepared(root, cfg, cmd, cwd) as cmd:
-        return run_cmd(cmd, cwd, timeout_min, log, nice=int(cfg_get(cfg, "limits.gate_nice", 10) or 0), tick=tick,
-                       env={**os.environ, "AK_GATE": "1", "AK_GATE_WORKERS": str(gate_workers(cfg)),
+    whole = cmd == cfg_get(cfg, "commands.gate", "")
+    small = {} if whole else slots.short_lane(root, cfg, f"{name}: slim gate", narrow=True)
+    turn = contextlib.nullcontext() if whole and cfg_get(cfg, "commands.gate_own_turn", False) else slots.machine_gate(
+        f"{name}: {log.stem}", on_wait=_say_machine_wait, project=name, tickets=tickets, priority=gate_priority(root, tickets),
+        **small)
+    with turn as lane, gatescript.prepared(root, cfg, cmd, cwd) as cmd:
+        rc, tail = run_cmd(cmd, cwd, timeout_min, log, nice=int(cfg_get(cfg, "limits.gate_nice", 10) or 0), tick=tick,
+                       env={**os.environ, **slots.turn_env(), "AK_GATE": "1", "AK_GATE_WORKERS": str(gate_workers(cfg)),
+                            **(slots.short_env() if slots.is_short(lane) else {}),
                             **({"AK_GATE_BASE": base} if base else {})})
+        small.get("done", {})["rc"] = rc
+        return rc, tail
 
 
 def _say_machine_wait(n: int) -> None:
@@ -530,15 +537,41 @@ def gate_tier(root: Path, cfg: dict, files: list[str], kept: list[str]) -> tuple
     why is "" when gate_slim is not set (tiers off)."""
     slim = cfg_get(cfg, "commands.gate_slim", "") or ""
     if not slim:
-        return "full", ""
+        return "full", "set commands.gate_slim: merges run the changed piece's tests" if nightly.hours() else ""
     if not trust.allowed(root, cfg, "commands.gate_slim"):
         return "full", "commands.gate_slim is not approved (ak trust)"
     risky = risky_paths(root, files)
+    if risky and nightly.hours():       # the area's own tests, not the whole suite
+        # a changed test runs by itself; one that is protected, or was deleted, does not count as covered
+        own = {f for f in kept if is_test_file(f)} - set(ownerstate.protected_paths(risky, _main_cfg(root)))
+        bare = [f for f in risky if f not in own and not area_tests(_main_cfg(root), root, [f])]
+        if not bare and "{files}" in slim:
+            return "slim", f"{len(files)} changed file(s), with the tests of the risky area ({risky[0]})"
+        risky = bare or risky
     if risky:
-        return "full", f"{risky[0]} is a risky path" + (f" (+{len(risky) - 1} more)" if len(risky) > 1 else "")
+        return "full", f"{risky[0]} is a risky path" + (f" (+{len(risky) - 1} more)" if len(risky) > 1 else "") \
+            + (", merge.area_tests names no tests for it" if nightly.hours() else "")
     if "{files}" in slim and not kept:
         return "full", "no changed file left to name in {files}"
+    code = lambda fs: [f for f in fs if not is_test_file(f) and not f.endswith((".md", ".txt"))]  # noqa: E731
+    gone = code(set(files) - set(kept))
+    if "{files}" in slim and len(gone) > len(code(kept)):       # 64 deleted, 2 changed: the slim gate found no test
+        return "full", f"it deletes {len(gone)} code file(s), and {{files}} names only what is left"
     return "slim", f"{len(files)} changed file(s), none on merge.full_gate_paths or protected"
+
+
+def area_tests(cfg: dict, cwd: Path, files: list[str]) -> list[str]:
+    """merge.area_tests: the tracked test files in `cwd` of the areas `files` are in."""
+    pats: list[str] = []
+    for entry in cfg_get(cfg, "merge.area_tests", []) or []:
+        area, _, tests = str(entry).partition("=>")
+        if any(ownerstate.matches(f, area.strip()) for f in files):
+            pats += [t.strip() for t in tests.split(",") if t.strip()]
+    if not pats:
+        return []
+    r = subprocess.run(["git", "ls-files", "-z"], cwd=cwd, capture_output=True)
+    return sorted(f for f in r.stdout.decode(errors="replace").split("\0")
+                  if f and any(ownerstate.matches(f, p) for p in pats))
 
 
 def risky_paths(root: Path, files: list[str]) -> list[str]:
@@ -625,7 +658,8 @@ def tier_command(cfg: dict, tier: str, kept: list[str], cwd: Path | None = None)
     if tier != "slim" or ("{files}" in slim and not kept):
         return gate
     if "{files}" in slim and cwd is not None:
-        kept = list(kept) + naming_tests(cfg, cwd, kept)
+        extra = naming_tests(cfg, cwd, kept) + (area_tests(cfg, cwd, kept) if nightly.hours() else [])
+        kept = list(dict.fromkeys([*kept, *extra]))
     return slim.replace("{files}", " ".join(shlex.quote(f) for f in kept))
 
 
@@ -1136,7 +1170,7 @@ def reap_dead_merges(root: Path, cfg: dict | None = None, *, spawn: Callable[[st
             done.append(ticket)
             continue
         env = {k: v for k, v in os.environ.items()
-               if k not in ("AGENTRYKIT_ROLE", "AK_GATE", "AK_GATE_WORKERS", "AK_GATE_BASE")}
+               if k not in ("AGENTRYKIT_ROLE", "AK_GATE", "AK_MACHINE_GATE", "AK_GATE_WORKERS", "AK_GATE_BASE")}
         env.update(PYTHONPATH=_kit_path(), AK_MERGE_REQUEUES=str(n + 1), AGENTRYKIT_TICKET=ticket)
         if rec.get("role"):
             env["AGENTRYKIT_ROLE"] = rec["role"]

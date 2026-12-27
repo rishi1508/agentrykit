@@ -101,6 +101,37 @@ echo "args: $*"; cat
         f.write_text(f.read_text().replace("#!/bin/sh\n", "#!/bin/sh\nread line\n").replace("; cat\n", " $line\n"))
         self.assertEqual(self.open_pipe("apply", first="[1]\n"), (0, "args: apply [1]\n", ""))
 
+    def test_nothing_is_put_in_front_in_the_owners_window(self):
+        """The tab of `window new` came up in front in the window the owner was using."""
+        self.fake(0)
+        for args in (("browse", "window", "new", "http://localhost:1/"), ("browse", "--json", "window", "new"),
+                     ("browse", "open", "http://localhost:1/", "--show")):
+            r = self.run_shim(*args)
+            self.assertEqual((r.returncode, r.stdout), (2, ""), args)
+            self.assertIn("withTab(", r.stderr)
+        self.assertFalse(self.count.exists())      # Ardia itself was never asked
+        self.assertEqual(self.run_shim("browse", "window", "--help").returncode, 0)
+        with mock.patch.dict(os.environ, {"AK_ARDIA_SHOW": "1"}):
+            self.assertEqual(self.run_shim("browse", "window", "new").returncode, 0)
+
+    def test_a_shell_loop_keeps_its_lines(self):
+        """`while read url; do ardia browse open $url; done` ended after the first line."""
+        self.fake(0)
+        env = {**os.environ, "PATH": L.with_shim(f"{self.real}{os.pathsep}/usr/bin:/bin", self.shim)}
+        r = subprocess.run(["sh", "-c", "while read u; do ardia browse open $u; done"], input="a\nb\n", text=True,
+                           capture_output=True, env=env, timeout=60)
+        self.assertEqual(r.stdout, "args: browse open a\nargs: browse open b\n", r.stderr)
+        self.assertEqual(self.run_shim("browse", "eval", "--stdin", stdin="1+1").stdout, "args: browse eval --stdin\n1+1")
+
+    def test_a_locale_ardia_accepts(self):
+        self.fake(0)
+        f = self.real / "ardia"
+        f.write_text(f.read_text().replace('echo "args: $*"; cat', 'echo "$LC_ALL"'))
+        with mock.patch.dict(os.environ, {"LC_ALL": "", "LC_CTYPE": "", "LANG": "C"}):
+            self.assertEqual(self.run_shim("browse", "tab").stdout, "C.UTF-8\n")
+        with mock.patch.dict(os.environ, {"LC_ALL": "en_IN.utf8"}):
+            self.assertEqual(self.run_shim("browse", "tab").stdout, "en_IN.utf8\n")
+
     def test_a_large_script_arrives_whole(self):
         self.fake(1)
         big = "x" * 3_000_000

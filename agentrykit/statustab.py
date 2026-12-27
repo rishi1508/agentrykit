@@ -26,6 +26,7 @@ from pathlib import Path
 
 from agentrykit import term
 
+LOOK_SEC = 3                   # a tab nobody sees draws nothing; it looks this often whether it is shown now
 REDRAW_SEC = 15                # the tab recomputes and redraws at most this often (keys redraw at once)
 NICE = 10                      # the tab runs at this nice value, so gates and chats get the CPU first
 REFRESH_EVERY = 600            # seconds between automatic re-reads (machine-wide, every reader)
@@ -684,7 +685,10 @@ def rest_block(projs, ss, *, colour: bool, now: float, home: bool) -> list[str]:
     """Everything below the usage: slower to build (tmux captures, git, gh), so it is cached while a re-read runs."""
     B_ = lambda s: term.paint(s, "1", colour)  # noqa: E731
     many = home and len(projs) > 1
-    out = ["", B_("WHO IS WORKING")]
+    from agentrykit import load
+    use = load.read()
+    out = ["", B_("THIS COMPUTER")] + load.summary(use)
+    out += ["", B_("WHO IS WORKING")]
     for name, _root, cfg in projs:
         out += who_lines(cfg, ss, colour, f"{name} · " if many else "")
     if not projs:
@@ -718,6 +722,8 @@ def rest_block(projs, ss, *, colour: bool, now: float, home: bool) -> list[str]:
         if r:
             out.append(B_("GITHUB RUNNER") + f"  {name + ': ' if many else ''}{r}")
     out += ["", B_("MACHINE")] + machine_lines()
+    if use:
+        out += ["", B_("LARGEST CHATS") + term.paint("  with everything they started", "2", colour)] + load.by_chat(use)
     for name, root, cfg in projs:
         out += ["", B_("GATE QUEUE") + (f"  {name}" if many else "")] + gate_lines(root, cfg)
     w = heads_up(projs, now)
@@ -802,7 +808,7 @@ def run(home: bool, root: Path | None, out=None, once: bool = False) -> int:
         lines, _ = page(projs, ss, None, None, colour=colour, home=home)
         out.write("\n".join(lines) + "\n")
         return 0
-    from agentrykit.boardpane import _Keys
+    from agentrykit.boardpane import _Keys, in_sight
 
     def due() -> bool:
         c, t = read_cache(), time.time()
@@ -813,13 +819,21 @@ def run(home: bool, root: Path | None, out=None, once: bool = False) -> int:
     rest_at = 0.0
     top = 0
     last_draw = 0.0
+    looked = float("-inf")
     try:
-        with _Keys(out) as keys:
+        with _Keys(out, renew=lambda: not top) as keys:
             while True:
                 if (refresh is None or not refresh.running) and due():
                     refresh = Refresh(dirs, cwd, force=False)
                 busy = refresh is not None and refresh.running
-                if time.monotonic() - last_draw >= (0.5 if busy else REDRAW_SEC):
+                want = time.monotonic() - last_draw >= (0.5 if busy else REDRAW_SEC)
+                if want and last_draw:            # the first picture and the one after a key are always drawn
+                    want = time.monotonic() - looked >= LOOK_SEC
+                    if want:
+                        looked = time.monotonic()
+                        want = in_sight()
+                        looked = float("-inf") if want else looked
+                if want:
                     stale = rest is None or (not busy and time.monotonic() - rest_at >= REDRAW_SEC)
                     if stale and rest is not None:
                         # config is read again at every refresh: a tab opened before the login was chosen shows it

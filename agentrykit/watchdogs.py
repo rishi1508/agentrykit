@@ -6,7 +6,9 @@ timers with the same rules; every threshold is a `[watchdogs]` key, changed in S
              one post per kind, re-posted at most every mem_repost_min (the RAM warning: mem_warn_repost_min, also
              across a recovery), and "back to normal" once it has been a GB above the warning line, with no
              pressure, for mem_recover_min. The RAM warning and the pressure alarm need two readings in a row;
-             swap alone is never an alarm. Under disk_warn_gb free (and tmp_clean on) it also removes finished
+             swap alone is never an alarm. Under mem_early_gb one line goes to a single chat, the top chat of the
+             project whose chat uses the most memory, with that chat and its largest program; again after
+             mem_early_repost_min or another GB lost. It stops nothing. Under disk_warn_gb free (and tmp_clean on) it also removes finished
              chats' temp folders (/tmp/claude-<uid>/s/<id>/) at most once per mem_repost_min: see tmp_clean().
   renderer   a process whose executable sits under one of renderer_exe_dirs (default: a Playwright browser
              install) with RSS above renderer_gb is stopped (TERM, then KILL after renderer_term_wait_sec), the
@@ -41,6 +43,7 @@ State and logs: <state>/watchdogs/. `ak watchdog status|run|history`; the cockpi
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import json
 import os
@@ -173,6 +176,16 @@ def machine_dir() -> Path:
     return d
 
 
+def disk_keep() -> str:
+    """_home/disk-keep.txt, one line each: what nobody may remove to free space. Said in every low-disk warning."""
+    try:
+        text = (machine_dir().parent / "disk-keep.txt").read_text()
+    except OSError:
+        return ""
+    lines = [x.strip().rstrip(".") for x in text.splitlines() if x.strip() and not x.lstrip().startswith("#")]
+    return f" NEVER remove: {'; '.join(lines)}." if lines else ""
+
+
 def _gb(x: float) -> str:
     return f"{round(x, 1):g}"
 
@@ -210,13 +223,15 @@ def memguard(root: Path, cfg: dict, *, meminfo: str = "/proc/meminfo", psi: str 
     def run(st: dict) -> None:
         seen = int(st.get("seen", 0))
         for e in events:
-            if e["id"] > seen and now - float(e["at"]) <= MEM_NEWS_SEC:
-                post(root, cfg, "memguard", e["msg"], ["all"])
+            mine = not e.get("root") or os.path.realpath(e["root"]) == os.path.realpath(root)
+            if mine and e["id"] > seen and now - float(e["at"]) <= MEM_NEWS_SEC:
+                post(root, cfg, "memguard", e["msg"], [top_role(cfg)] if e.get("root") else ["all"])
                 log(root, "memguard", f"{e['kind']}: posted")
                 out.append(e["kind"])
         if events:
             st["seen"] = max(seen, events[-1]["id"])
 
+    from agentrykit.roles import top_role
     _update(root, "memguard", run)
     return out
 
@@ -236,9 +251,9 @@ def _mem_read(st: dict, cfg: dict, meminfo: str, psi: str, disk_gb: int | None, 
     last = st.setdefault("last", {})       # repost stamps, kept through a recovery: the gap always holds
     events = st.setdefault("events", [])
 
-    def emit(kind: str, msg: str) -> None:
+    def emit(kind: str, msg: str, **more) -> None:
         st["seq"] = int(st.get("seq", 0)) + 1
-        events.append({"id": st["seq"], "kind": kind, "at": now, "msg": msg})
+        events.append({"id": st["seq"], "kind": kind, "at": now, "msg": msg, **more})
         del events[:-20]
         _mlog(f"{kind}: {msg}")
 
@@ -274,6 +289,8 @@ def _mem_read(st: dict, cfg: dict, meminfo: str, psi: str, disk_gb: int | None, 
                 say("mem-warn", f"**MEMORY GUARD: only {_gb(a)} GB available.** Pause your lightest agent "
                                 f"now; no new agents, browsers or emulator until it is back above {warn:g} GB. "
                                 f"Heavy jobs need {crit:g} GB.")
+        if a < float(k(cfg, "mem_early_gb", 4)):
+            _mem_early(st, cfg, a, now, emit)
     if (some is not None and some >= psi_some) or (full is not None and full >= psi_full):
         st["psi_n"] = int(st.get("psi_n", 0)) + 1     # one 10 s stall is no thrashing: two readings in a row
         bad = 1
@@ -287,12 +304,12 @@ def _mem_read(st: dict, cfg: dict, meminfo: str, psi: str, disk_gb: int | None, 
         if free_gb < dcrit:
             say("disk-crit", f"**DISK GUARD: CRITICAL, only {free_gb} GB free on {dpath}.** A build, a gate log "
                              "or an emulator snapshot can fill it and break git, the gate and the chats' own "
-                             "writes. Stop starting builds; free space (worktree prune, caches).")
+                             "writes. Stop starting builds; free space (worktree prune, caches)." + disk_keep())
             dbad = 1
         elif free_gb < dwarn:
             say("disk-warn", f"**DISK GUARD: only {free_gb} GB free on {dpath}** (warns under {dwarn}). Free "
                              "space; avoid large downloads, builds and emulator snapshots until it is back above "
-                             f"{dwarn} GB.")
+                             f"{dwarn} GB." + disk_keep())
             dbad = 1
         elif free_gb < dwarn + 1:
             dbad = 1        # hysteresis: a GB above the warning line before the disk counts as recovered
@@ -316,6 +333,27 @@ def _mem_read(st: dict, cfg: dict, meminfo: str, psi: str, disk_gb: int | None, 
     if not dbad and st.get("dalarm") and free_gb is not None:
         st["dalarm"] = 0
         emit("disk-ok", f"**DISK GUARD: back to normal** ({free_gb} GB free on {dpath}).")
+
+
+def _mem_early(st: dict, cfg: dict, a: float, now: float, emit) -> None:
+    """One line for the project whose chat uses the most memory; its own watcher posts it to its top chat."""
+    said = st.get("early") or {}
+    if said and 0 <= now - said["at"] < int(k(cfg, "mem_early_repost_min", 15)) * 60 and a > said["gb"] - 1:
+        return
+    from agentrykit import load as L
+    try:
+        u = L.hungriest(now)
+    except Exception as e:  # noqa: BLE001 - who uses it is extra: the alarms must go on
+        _mlog(f"early: cannot tell who uses the memory: {type(e).__name__}: {e}")
+        return
+    if not u:
+        return
+    st["early"] = {"at": now, "gb": a}
+    most = f", most of it {u['program']} ({L.gb(u['program_mem'])})" if u["program"] else ""
+    emit("mem-early", f"**MEMORY EARLY WARNING: only {_gb(a)} GB available.** The largest user is your project's chat "
+                      f"\"{u['chat']}\" with {L.gb(u['mem'])}{most}. If that is a test or a build outside the queue, have "
+                      "that chat end it and start it again with `ak slot run -- <command>`. Nothing was stopped.",
+         root=u["root"])
 
 
 def _tmp_root() -> str:
@@ -373,13 +411,26 @@ def _tree(d: str) -> tuple[float, int, bool]:
     return newest, size, git
 
 
+def _vitest_left(tmp: str) -> list[str]:
+    """Folders a cut-off vitest run left in tmp: 21 random characters, ours, with nothing but its transform cache inside."""
+    out = []
+    for n in os.listdir(tmp):
+        d = os.path.join(tmp, n)
+        if re.fullmatch(r"[\w-]{21}", n, re.ASCII) and os.path.isdir(d) and os.lstat(d).st_uid == os.getuid():
+            with contextlib.suppress(OSError):
+                if set(os.listdir(d)) in ({"ssr"}, {"web"}, {"ssr", "web"}):
+                    out.append(d)
+    return sorted(out)
+
+
 def tmp_clean(cfg: dict, st: dict, now: float, *, root: str | None = None, procs: set[str] | None = None,
-              tickets: str | None = None) -> list[tuple[str, str]]:
+              tickets: str | None = None, tmp: str = "") -> list[tuple[str, str]]:
     """Remove the temp folders of finished chats, <root>/<id>/ (default /tmp/claude-<uid>/s/), that every
     check passes: nothing changed for tmp_clean_idle_h, no live process of this user has its cwd, exe or an open
     file inside, no .git inside, not named in an open ticket of any project nor in tmp_clean_keep, not this chat's.
     Returns (kind, post) pairs: one tmp-clean line when it freed 1 GB or more, one tmp-keep line per kept folder
-    over 1 GB (once per folder and reason); less is only logged. Never signals anything; deletes only the exact folder."""
+    over 1 GB (once per folder and reason); less is only logged. The same for what vitest left in /tmp. Never signals anything; deletes only the exact folder."""
+    tmp = tmp or ("" if root else "/tmp")
     root = root or _tmp_root()
     try:
         if os.path.realpath(root) != os.path.abspath(root) or os.lstat(root).st_uid != os.getuid():
@@ -402,9 +453,9 @@ def tmp_clean(cfg: dict, st: dict, now: float, *, root: str | None = None, procs
     reported, kept = st.get("tmp_kept") or {}, {}
     freed = n = 0
     out = []
-    for name in names:
-        d = os.path.join(root, name)
-        if os.path.islink(d) or not os.path.isdir(d) or os.path.dirname(os.path.realpath(d)) != root:
+    for d in [os.path.join(root, n) for n in names] + (_vitest_left(tmp) if tmp else []):
+        name = os.path.basename(d)
+        if os.path.islink(d) or not os.path.isdir(d) or os.path.realpath(d) != d:
             continue
         try:
             newest, size, git = _tree(d)
@@ -433,7 +484,7 @@ def tmp_clean(cfg: dict, st: dict, now: float, *, root: str | None = None, procs
     if n and freed < TMP_POST_BYTES:
         _mlog(f"tmp-clean: {n} folders, {_gb(freed / (1 << 30))} GB freed: not posted")
     elif n:
-        out.insert(0, ("tmp-clean", f"**DISK GUARD: removed {n} finished chats' temp folders under {root}, "
+        out.insert(0, ("tmp-clean", f"**DISK GUARD: removed {n} temp folders of finished chats and test runs, "
                                     f"{_gb(freed / (1 << 30))} GB freed** (idle {idle_s / 3600:g} h+, no live process, "
                                     "no git, no open ticket)."))
     return out

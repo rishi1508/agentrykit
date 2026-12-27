@@ -589,6 +589,10 @@ class Doctor:
             self.add("warn", "main check", "commands.gate_slim is set but commands.main_check is empty: nothing "
                      "runs the full suite", "ak config set commands.main_check '<your full test command>'")
 
+        if self.cfg.get("merge.area_tests") and "{files}" not in str(self.cfg.get("commands.gate_slim") or ""):
+            self.add("warn", "area tests", "merge.area_tests is set but commands.gate_slim is empty or has no {files}: "
+                     "risky changes still run the full gate", "ak config set commands.gate_slim '<your small gate> {files}'")
+
         from . import gatescript
         for line in gatescript.changed(self.root, self.cfg.data):
             self.add("warn", "gate script", line, "nothing to do if the edit was meant; else restore it from that history")

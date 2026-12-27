@@ -74,14 +74,13 @@ def transcript_dirs(root: Path, cfg: dict) -> list[Path]:
                 slugs.add(slug(line[len("worktree "):]))
     except Exception:
         pass
-    out: list[Path] = []
-    for acct in account_dirs(cfg):
-        proj = acct / "projects"
-        if not proj.is_dir():
+    starts, out = tuple(slugs), []
+    for acct in dict.fromkeys(account_dirs(cfg)):
+        try:                                   # one listing, names only: there can be thousands of old chats
+            with os.scandir(acct / "projects") as it:
+                out += [acct / "projects" / n for n in sorted(e.name for e in it if e.name.startswith(starts) and e.is_dir())]
+        except OSError:
             continue
-        for d in sorted(proj.iterdir()):
-            if d.is_dir() and any(d.name.startswith(s) for s in slugs) and d not in out:
-                out.append(d)
     return out
 
 
@@ -152,9 +151,29 @@ def _parse(f: Path, sub: bool, entry: list) -> None:
             _event(f, sub, entry, raw)
 
 
+_WHEN = re.compile(rb'"timestamp":"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)"')
+
+
+def _skip(entry: list, raw: bytes) -> bool:
+    """A line that surely gives no event, told from its bytes. Decoding a day's old lines took 47 s of CPU."""
+    if b'"usage"' not in raw:
+        return True
+    if not entry[6] or entry[5] <= 0:
+        return False
+    when = _WHEN.findall(raw)                       # any of them could be the line's own: all must be too old
+    return (bool(when) and len(when) == raw.count(b'"timestamp"') and max(when) < _iso_z(entry[5])
+            and any(b'"sessionId":"%s"' % sid.encode() in raw for sid in entry[6]))
+
+
+def _iso_z(ts: float) -> bytes:
+    return _dt.datetime.fromtimestamp(ts, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z").encode()
+
+
 def _event(f: Path, sub: bool, entry: list, raw: bytes) -> None:
     """One transcript line -> at most one event."""
     events, off = entry[3], entry[1]
+    if (sub or entry[2] is not None) and _skip(entry, raw):
+        return
     try:
         obj = json.loads(raw.decode("utf-8", errors="replace"))
     except ValueError:
@@ -224,17 +243,51 @@ def _prune(dirs, files: set[str]) -> None:
         del _FILES[key]
 
 
+COPY_MIN = 1 << 20
+
+
+def _copies(files: list[Path], since_ts: float | None) -> set[Path]:
+    """A chat's file can lie in two config folders: the same bytes, or the first part of them. Of files with one name only the longest is read. Told by the size and the bytes at both ends."""
+    named: dict[str, list] = {}
+    for f in files:
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        if st.st_size >= COPY_MIN and (since_ts is None or st.st_mtime >= since_ts):
+            named.setdefault(f.name, []).append((st.st_size, f))
+    out: set[Path] = set()
+    for same in named.values():
+        if len(same) < 2:
+            continue
+        size, longest = max(same, key=lambda x: x[0])
+        try:
+            with _open(longest, "rb") as a:
+                for n, f in same:
+                    if f is longest:
+                        continue
+                    with _open(f, "rb") as b:
+                        if a.seek(0) == b.seek(0) and a.read(HEAD) == b.read(HEAD) and \
+                                a.seek(max(0, n - 4096)) == b.seek(max(0, n - 4096)) and a.read(4096) == b.read(4096):
+                            out.add(f)
+        except OSError:
+            continue
+    return out
+
+
 def scan(dirs, since=None, prices: dict | None = None) -> list[dict]:
     """One record per assistant message.id (last seen wins), newer than `since`."""
     since = parse_since(since)
     dirs = list(dirs)
     files = sorted({f for d in dirs for f in Path(d).rglob("*.jsonl")})
     files.sort(key=lambda f: "/subagents/" in f.as_posix())  # parents first, for inheritance
+    since_ts = since.timestamp() - 60 if since else None   # a minute of slack for clock/mtime rounding
+    copies = _copies(files, since_ts)
+    files = [f for f in files if f not in copies]
     _prune(dirs, {str(f) for f in files})
     attr: dict[str, tuple[str, str]] = {}
     first_id: dict[str, str] = {}
     recs: dict[str, tuple] = {}
-    since_ts = since.timestamp() - 60 if since else None   # a minute of slack for clock/mtime rounding
     for f in files:
         sub = "/subagents/" in f.as_posix()
         for ev in _events(f, sub, since_ts):
