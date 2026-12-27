@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 
 CACHE_SECONDS = 300
+OTHERS_SECONDS = 900     # a short-lived program counts for itself only when the ticker has not for this long
 DEFAULT_DAILY_USD = 0.0       # no cap; the default budget.daily_usd_max (config.py and _ccommon.py carry the same figure)
 
 

@@ -37,6 +37,7 @@ class Demand:
     running: int = 0
     paused: bool = False
     own_max_chats: int = 16
+    urgent: bool = False          # a P0 or P1 ticket is among the queued ones
 
 
 @dataclass(frozen=True)
@@ -161,6 +162,12 @@ def allot(projects: list[Demand], usage: Usage | None, home: dict, now: _dt.date
         cut = min(new[i], max(0, sum(new.values()) - room))
         new[i] -= cut
         out[i] -= cut
+    # paced below what already runs, a project without a chat would wait for hours: its P0 or P1 gets one
+    free = int(home.get("max_chats") or cap) - sum(running.values()) - sum(new.values()) if cap else 0
+    for p in sorted(projects, key=lambda p: (-weight[p.id], rank[p.id])):
+        if free > 0 and p.urgent and want[p.id] and not running[p.id] and not out[p.id]:
+            out[p.id] = 1
+            free -= 1
     return out
 
 

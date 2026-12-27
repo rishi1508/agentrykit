@@ -19,12 +19,16 @@ those, logs who, when, each command and its hash and the reason (a `trust_approv
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as _dt
 import json
 import os
 import re
 import shlex
+import signal
 import sys
+import time
+import uuid
 from pathlib import Path
 
 from agentrykit import registry as R
@@ -319,17 +323,107 @@ def _live_targets(cfg: dict, top: str, target: str) -> list[str]:
     return [r["pane"] for r in rows if r.get("role") == target or (not r.get("role") and r.get("window") == target)]
 
 
-def say(project: str, target: str | None, text: str, ask: bool = False) -> str:
+def queue(key: str, role: str, by: str, text: str, **more) -> Path:
+    """One line in a project's outbox; the machine ticker types it into the chat, and starts the chat for it."""
+    from agentrykit import _ccommon as K
+    box = home_dir() / "outbox" / key
+    box.mkdir(parents=True, exist_ok=True)
+    text = re.sub(r"\s*[\r\n]+\s*", " ", text).strip()
+    with K.file_lock(box / ".lock"):
+        with (box / role).open("a") as fh:
+            fh.write(json.dumps({"at": K.iso(), "by": by, "text": text, **more}, ensure_ascii=False) + "\n")
+    return box / role
+
+
+URGENT_SEC, URGENT_GAP_SEC = 30.0, 2.5     # the sending command tries an urgent message again itself
+NO_CHAT = "the chat is not running"
+
+
+@contextlib.contextmanager
+def _signals_held():
+    """Ctrl-C, a kill or a closed terminal waits until this block is done: a message typed but still in the outbox
+    would be typed a second time."""
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
+def _insist(attempt) -> str:
+    """Call `attempt` (returns "" when typed, else why not) every URGENT_GAP_SEC until it is typed, no chat runs or
+    URGENT_SEC are over. Returns its last answer; Ctrl-C ends it between two tries."""
+    end = time.monotonic() + URGENT_SEC
+    why = None
+    try:
+        while True:
+            with _signals_held():
+                why = attempt()
+            if why in ("", NO_CHAT) or time.monotonic() + URGENT_GAP_SEC > end:
+                return why
+            time.sleep(URGENT_GAP_SEC)
+    except KeyboardInterrupt:
+        if why is None:             # before the first try: nothing was queued or typed
+            raise
+        return why and f"{why} (stopped before the next try)"
+
+
+def urgent(key: str, role: str, by: str, text: str, pane, queued, root: Path | None = None,
+           cfg: dict | None = None, **more) -> str:
+    """A message for a top chat that may not wait for the ticker. It is in the outbox, with an id, before the
+    first try, so a stopped command loses nothing, and each try is the ticker's own delivery under the outbox lock:
+    whoever types it takes it out, so it is never typed twice. `pane()` is the chat's pane now ("" = none);
+    `queued(file)` logs the queueing. Returns "" when typed (by us or the ticker), else why it still waits."""
+    from agentrykit import home_tick as HT
+    from agentrykit import web
+    if not web.message_ok(key, role, {"by": by}):
+        raise ActError(f"not sent: {by!r} names the owner, and only the owner's own page can sign that")
+    mid = uuid.uuid4().hex
+
+    def waiting() -> dict | None:
+        return next((m for m in outbox(key).get(role, []) if m.get("id") == mid), None)
+
+    first = True
+
+    def attempt() -> str:
+        nonlocal first
+        new, first = first, False
+        if new:
+            f = queue(key, role, by, text, urgent=True, id=mid, **more)
+        try:
+            if new:
+                queued(f)
+            now = pane()
+            if waiting() and not now:
+                return NO_CHAT
+            if now:
+                HT._deliver_outbox(key, role, now, root, cfg, urgent=True)
+            m = waiting()
+        except Exception as e:  # noqa: BLE001 - it is in the outbox: say why it waits, never "not sent"
+            return f"{type(e).__name__}: {e}"
+        if m is None or m.get("why"):
+            return m["why"] if m else ""
+        why = next((x["why"] for x in outbox(key).get(role, []) if x.get("why")
+                    and (x.get("urgent") or x.get("pending"))), "not tried yet")
+        return f"an earlier message goes first ({why})"
+    return _insist(attempt)
+
+
+def say(project: str, target: str | None, text: str, ask: bool = False, fyi: bool = False,
+        reminder: bool = False, urgent: bool = False) -> str:
     """Send `text` to a chat of `project`. Returns "typed", "queued" (the top chat is stopped) or
     "queued: <why>" (it runs, but typing now would spoil a draft or land in copy-mode). `ask`: from Home to a top
-    chat, it gets a number and waits for its answer (agentrykit.asks)."""
+    chat, it gets a number and waits for its answer (agentrykit.asks). `fyi`: a note, which starts no closed project.
+    `reminder`: a chat's note to itself, signed so, which does start it: a script it left running often no
+    longer knows whose it is, and would sign as Home's main chat. `urgent`: not typed at once, it is tried
+    again here for URGENT_SEC, and then goes in before all others at the ticker's passes."""
     from agentrykit import board as B
     from agentrykit import roles as RO
     if not text.strip():
         raise ActError("an empty message")
     from agentrykit import akd
     if akd.agent_side():          # strict tier: akd writes the line, signed with the launch's name
-        return akd.client_say(project, target, text)
+        return akd.client_say(project, target, text, fyi and not reminder, urgent)
     p = _project(project)
     cfg = B.kit_config(p.root)
     top = RO.top_role(cfg)
@@ -338,38 +432,56 @@ def say(project: str, target: str | None, text: str, ask: bool = False) -> str:
         target = B.norm_id(target, B.key_of(p.root))
     elif target != top and target not in (cfg.get("roles") or {}):
         raise ActError(f"{p.name} has no role {target!r} (roles: {', '.join(sorted(cfg.get('roles') or {}))})")
-    by = signer()
+    by = "your own reminder" if reminder else signer()
+    fyi = fyi and not reminder
     text = re.sub(r"\s*[\r\n]+\s*", " ", text).strip()      # one line: a carriage return would submit half of it
     from agentrykit import asks
     number = asks.ask(p.key, p.name, target, text) if ask and target in asks.ROLES and by == main_name() else 0
     try:
-        return _send(p, cfg, top, target, by, asks.tagged(number, text) if number else text)
+        return _send(p, cfg, top, target, by, asks.tagged(number, text) if number else text, fyi, urgent)
     except BaseException:
         if number:
             asks.unask(number)
         raise
 
 
-def _send(p: R.Project, cfg: dict, top: str, target: str, by: str, text: str) -> str:
+def _send(p: R.Project, cfg: dict, top: str, target: str, by: str, text: str, fyi: bool = False,
+          now: bool = False) -> str:
     from agentrykit import _ccommon as K
     from agentrykit import board as B
     from agentrykit import watcher as W
     panes = _live_targets(cfg, top, target)
     if len(panes) > 1:
         raise ActError(f"{len(panes)} {target} chats run in {p.name}; name the ticket ({B.key_of(p.root)}-<n>) instead")
-    why = W.type_message(panes[0], f"[{by}] {text}", cfg=cfg) if panes else ""
+
+    def log(after: dict) -> None:
+        _audit(p.root, {"at": K.iso(), "by": by, "verb": "say", "args": [target, text], "ticket": target
+                        if target.startswith("T-") else "", "before": None, "after": after})
+    if now and panes and target == top:
+        why = urgent(p.key, top, by, text, lambda: next(iter(_live_targets(cfg, top, top)), ""),
+                     lambda f: log({"delivered": "queued", "where": str(f), "urgent": True}), p.root, cfg,
+                     **({"fyi": True} if fyi else {}))
+        return "typed" if not why else "queued" if why == NO_CHAT else f"queued: {why}"
+    if now and panes:                 # a worker has no outbox: what is not typed in time is "not sent", as ever
+        left_in = ""
+
+        def attempt() -> str:
+            nonlocal left_in
+            ident = W.pane_ident(panes[0])
+            r = W.type_message(panes[0], f"[{by}] {text}", cfg=cfg, pending=bool(left_in) and left_in == ident)
+            if W.may_hold_ours(r):    # ours may sit on the line: Enter only from now on, never retyped
+                left_in = ident
+            return r
+        why = _insist(attempt)
+    else:
+        why = W.type_message(panes[0], f"[{by}] {text}", cfg=cfg) if panes else ""
     if panes and not why:
         how, where = "typed", panes[0]
     elif target == top:
-        box = home_dir() / "outbox" / p.key
-        box.mkdir(parents=True, exist_ok=True)
-        with K.file_lock(box / ".lock"):
-            with (box / target).open("a") as fh:
-                rec = {"at": K.iso(), "by": by, "text": text}
-                if W.may_hold_ours(why):      # ours may sit on the line: later Enter only, never retyped
-                    rec["pending"] = True
-                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        how, where = "queued", str(box / target)
+        more = {**({"fyi": True} if fyi else {}), **({"urgent": True} if now else {})}
+        if W.may_hold_ours(why):      # ours may sit on the line: later Enter only, never retyped
+            more["pending"] = True
+        how, where = "queued", str(queue(p.key, target, by, text, **more))
     elif panes:
         raise ActError(f"not sent: {why} ({target} in {p.name}); try again shortly")
     else:
@@ -378,8 +490,7 @@ def _send(p: R.Project, cfg: dict, top: str, target: str, by: str, text: str) ->
     after = {"delivered": how, "where": where}
     if why:
         after["why"] = why
-    _audit(p.root, {"at": K.iso(), "by": by, "verb": "say", "args": [target, text], "ticket": target
-                    if target.startswith("T-") else "", "before": None, "after": after})
+    log(after)
     return f"{how}: {why}" if why and how == "queued" else how
 
 
@@ -424,7 +535,7 @@ def trust(project: str, yes: bool = False, reason: str = "", out=print) -> int:
     msg = (f"{by} approved these commands in your config ({p.name}), reason: \"{reason}\": "
            + "; ".join(f"{k} = {v}" for k, v in waiting.items()) + ". They run now, until they change.")
     try:
-        how = say(p.key, None, msg)
+        how = say(p.key, None, msg, fyi=True)
         out(f"told {p.name}'s top chat ({how})")
     except (ActError, R.RegistryError, OSError) as e:
         out(f"approved, but {p.name}'s top chat was not told: {e}")
@@ -514,7 +625,8 @@ def _cmd_act(a) -> int:
 
 
 def _cmd_say(a) -> int:
-    how = say(a.name, a.target, a.message, ask=not a.fyi)
+    how = say(a.name, a.target, a.message, ask=not (a.fyi or a.reminder), fyi=a.fyi, reminder=a.reminder,
+              urgent=a.urgent)
     if how == "typed":
         print("typed into the live chat")
     elif how == "queued":
@@ -581,7 +693,9 @@ def register(sub) -> None:
     q.add_argument("name", help="name, key or path")
     q.add_argument("target", nargs="?", help="role or ticket (KEY-<n>); default the top role")
     q.add_argument("message")
-    q.add_argument("--fyi", action="store_true", help="from Home: no number, no answer expected")
+    q.add_argument("--fyi", action="store_true", help="a note: no number, no answer expected; it does not start a closed project")
+    q.add_argument("--reminder", action="store_true", help="a chat's own reminder to itself, from a script it left running; it starts the chat if it is closed")
+    q.add_argument("--urgent", action="store_true", help="not typed at once: tried again every few seconds for 30 s, then first in line at the ticker")
     q.set_defaults(func=_wrap(_cmd_say))
     q = s.add_parser("trust", help="show a project's commands waiting for approval; --yes approves them (any chat; logged)")
     q.add_argument("name", help="name, key or path")

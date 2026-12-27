@@ -256,6 +256,8 @@ def _cmd(a) -> int:
 
 
 def register_home(hsub) -> None:
+    from agentrykit import worktime
+    worktime.register_home(hsub)
     p = hsub.add_parser("digest", help="build _home/digest.md now: each project's facts since the last digest")
     p.add_argument("--since", metavar="<time>", help="cutoff: an ISO time or HH:MM (default: the last digest, "
                                                      "else 18:00 yesterday)")

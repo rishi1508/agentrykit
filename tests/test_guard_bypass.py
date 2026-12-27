@@ -113,7 +113,8 @@ class QuotedAndDisguisedTest(Base):
     def test_everyday_commands_still_pass(self):
         self.allowed(
             "git commit -m \"$(cat <<'EOF'\nFix the gate; don't break 1) first (and) second.\n\nCo-Authored-By: x\nEOF\n)\"",
-            "cat > notes.md <<'EOF'\nIt's fine: $PYTHON -m foo\nEOF", "python3 -m pytest -q tests/",
+            "cat > notes.md <<'EOF'\nIt's fine: $PYTHON -m foo\nEOF", "ak slot run -- python3 -m pytest -q tests/",
+            "python3 -m pytest -q tests/test_a.py",
             "git add -A && git commit -m 'push button copy'", "git log --oneline | head -5",
             "for f in a b; do echo $f; done", "npm test && npm run build", "make test",
             "git fetch origin", "git rebase main", "git checkout -b feature", "git stash",

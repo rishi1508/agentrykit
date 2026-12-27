@@ -84,6 +84,13 @@ class GateTickTest(unittest.TestCase):
         nw.assert_called_once()
         no.assert_called_once()     # a no-op itself at nice_during_gate 0
 
+    def test_a_gate_that_takes_its_own_turn_holds_no_machine_slot(self):
+        for own, asked in ((True, 0), (False, 1)):
+            with mock.patch.object(merge, "run_cmd", return_value=(0, "")), mock.patch.object(merge.gatescript, "prepared"), \
+                    mock.patch.object(S, "machine_gate", return_value=mock.MagicMock()) as slot:
+                rc, _ = merge.gate_run({"commands": {"gate": "gate.sh", "gate_own_turn": own}}, Path("/x"), "gate.sh", Path("/x"), 10, Path("/x/g.log"))
+            self.assertEqual((rc, slot.call_count), (0, asked))
+
 
 if __name__ == "__main__":
     unittest.main()

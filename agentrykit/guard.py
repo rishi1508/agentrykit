@@ -56,6 +56,8 @@ rewrites is in guard.force_push_refs (the owner's scratch refs); outside 47 mode
 past the force-push rule, never past approvals.push.
 guard.lead_releases (a second rail that holds in 47 mode too): a worker chat may push only main and may
 not start, retry, play or cancel CI pipelines or jobs; each attempt is logged and told to the top chat.
+guard.heavy_queue (a third rail, 47 mode too, every kit chat): a heavy test or build run (guard.heavy_words) goes
+through `ak slot run`; outside it the command is refused with the line to copy. A few named test files pass.
 
 Plugins: for plugins enabled for this project, the deny and allow rules
 come from the registry ($XDG_CONFIG_HOME/agentrykit/plugins.json, the grant the user typed the plugin
@@ -273,6 +275,8 @@ def load_policy(root: Path | None) -> dict:
         "mode47": mode47_on(root),
         "force_push_refs": [str(x) for x in fpr] if isinstance(fpr := guard.get("force_push_refs"), list) else [],
         "lead_releases": bool(guard.get("lead_releases")),
+        "heavy_queue": bool(guard.get("heavy_queue", True)),
+        "heavy_words": [str(x) for x in hw] if isinstance(hw := guard.get("heavy_words"), list) else HEAVY_WORDS,
         **plugin_policy(root),
     }
 
@@ -2115,6 +2119,305 @@ def alert_release_attempt(event: dict, why: str) -> None:
         pass
 
 
+# ---------------------------------------------------------------- heavy runs go through the queue
+# guard.heavy_queue: a whole test suite or a build started beside the queue can take the machine's memory, so a kit
+# chat's Bash command that starts one is refused with the `ak slot run` line to copy. What runs inside a slot or the
+# merge gate is never looked at. A seatbelt: whatever it cannot read, it lets pass. It never stands in the way of a
+# release: gradle's release builds pass, and AK_HEAVY_OK="why" in front of any command lets it through, logged.
+HEAVY_RAIL = "heavy test and build runs go through the queue (guard.heavy_queue)"
+HEAVY_WORDS = ["vitest", "gradle", "playwright", "pytest"]       # guard.heavy_words' default (config.py has it too)
+HEAVY_FILES = 5                                                  # up to this many named test files run directly
+_PKG_TOOLS = {"npm", "pnpm", "yarn", "bun"}
+_HEAVY_LIGHT = {"--version", "--help", "-h", "--list", "--collect-only", "--co", "--fixtures", "--markers"}
+_HEAVY_VALUE = {        # options whose value could look like a test file or folder
+    "-c", "--config", "--root", "-r", "--dir", "--rootdir", "--ignore", "--ignore-glob", "--deselect", "--junitxml",
+    "--outputFile", "--output", "--cov", "--cov-config", "--basetemp", "--confcutdir", "-k", "-m", "-p", "-o", "-W",
+    "-t", "--testNamePattern", "-g", "--grep", "--grep-invert", "--project", "--reporter", "--exclude", "--tsconfig"}
+_GRADLE_VALUE = {"-x", "--exclude-task", "-p", "--project-dir", "-b", "--build-file", "-c", "--settings-file", "-I",
+                 "--init-script", "-g", "--gradle-user-home", "--tests"}
+_GRADLE_TASK = re.compile(r"(build(?!Environment)|assemble|test|check|lint|bundle|connected)([A-Z].*)?$|.*Test$")
+_RUN_VALUE = {"-p", "--package", "--python", "--with", "--with-requirements", "--extra", "--group", "--project",
+              "--directory", "--env-file", "-C", "-e", "--env"}          # npx, uv run, poetry run, ...
+_PKG_DIR = {"--prefix", "-C", "--cwd", "--dir"}
+_PKG_FILTER = {"--filter", "-F", "--workspace"}
+
+
+def _skip_opts(args: list[str], valued: set | dict = frozenset()) -> list[str]:
+    i = 0
+    while i < len(args) and args[i].startswith("-") and len(args[i]) > 1:
+        if args[i] == "--":
+            return args[i + 1:]
+        i += 2 if args[i] in valued else 1
+    return args[i:]
+
+
+def _heavy_python(args: list[str]) -> list[str]:
+    """What `python <args>` runs, as a command: the module after -m, or the script."""
+    while args and args[0].startswith("-") and args[0] != "-c":
+        if args[0] == "-m":
+            return args[1:]
+        if args[0].startswith("-m"):
+            return [args[0][2:], *args[1:]]
+        args = args[2 if args[0] in ("-X", "-W") else 1:]
+    return [] if args[:1] == ["-c"] else args
+
+
+def _heavy_files(args: list[str], cwd: str | None, fed: bool) -> bool:
+    """True unless `args` name a few test files: no file, a folder, a ** glob, too many, or names from xargs."""
+    if fed:
+        return True
+    n = i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a.startswith("-") and len(a) > 1:
+            i += a in _HEAVY_VALUE
+            continue
+        a = re.sub(r"(:\d+)+$", "", a.split("::", 1)[0])
+        path = os.path.join(cwd or "", os.path.expanduser(a))
+        if a.endswith("/") or "**" in a or (cwd and os.path.isdir(path)):
+            return True
+        if any(c in a for c in "*?[") and cwd:
+            hits = globmod.glob(path)
+            if any(os.path.isdir(h) for h in hits):
+                return True
+            n += len(hits) or 1
+        elif "/" in a or "$" in a or re.search(r"\.[A-Za-z]\w*$", a) or (cwd and os.path.isfile(path)):
+            n += 1
+    return not 0 < n <= HEAVY_FILES
+
+
+def _package_scripts(cwd: str, only: list[str] | None) -> list[tuple[str, dict]]:
+    """[(folder, scripts)] of the nearest package.json, or of the workspace packages `only` names ([] = all)."""
+    d = os.path.realpath(cwd)
+    while not os.path.isfile(os.path.join(d, "package.json")):
+        if d == os.path.dirname(d):
+            return []
+        d = os.path.dirname(d)
+    dirs = [d]
+    if only is not None:
+        dirs += [os.path.dirname(f) for pat in ("*", "*/*") for f in globmod.glob(os.path.join(d, pat, "package.json"))
+                 if "node_modules" not in f]
+    out = []
+    for p in dirs:
+        try:
+            pkg = json.loads(Path(p, "package.json").read_text())
+            scripts = pkg.get("scripts") or {}
+            names = (str(pkg.get("name") or ""), os.path.relpath(p, d))
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not only or any(n == o or n.endswith("/" + o) for o in only for n in names):
+            out.append((p, scripts if isinstance(scripts, dict) else {}))
+    return out
+
+
+def _heavy_package(tool: str, args: list[str], cwd: str | None, words: list[str], depth: int) -> str | None:
+    """The heavy word an npm/pnpm/yarn/bun command ends up running (its package.json scripts read), or None."""
+    pos, extra, only, i = [], [], None, 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            extra = args[i:]
+            break
+        opt, eq, val = a.partition("=")
+        filtered = opt in _PKG_FILTER or (opt == "-w" and tool == "npm")
+        if tool != "npm" and pos and (pos[0] not in ("run", "exec", "x", "dlx", "workspace") or len(pos) > 1):
+            pos.append(a)                         # after the script's name everything is the script's
+        elif opt in _PKG_DIR or filtered:
+            if not eq:
+                val, i = (args[i] if i < len(args) else ""), i + 1
+            if filtered:
+                only = [*(only or []), val.strip("./")]
+            elif cwd:
+                cwd = os.path.join(cwd, os.path.expanduser(val))
+        elif a in ("-r", "--recursive", "--workspaces", "-ws"):
+            only = only or []
+        elif not a.startswith("-"):
+            pos.append(a)
+    if tool == "yarn" and pos[:1] == ["workspace"]:
+        only, pos = pos[1:2], pos[2:]
+    if not pos:
+        return None
+    verb, rest = pos[0], pos[1:] + extra
+    if verb in ("exec", "x", "dlx"):
+        return _heavy_word(rest, cwd, words, depth + 1)
+    if verb in ("run", "run-script"):
+        script, rest = (rest[0] if rest else ""), rest[1:]
+    elif verb in ("test", "t", "tst") and tool != "bun":
+        script = "test"
+    elif tool == "npm":
+        return None
+    else:
+        script = verb
+    found = _package_scripts(cwd, only) if cwd else []
+    for d, scripts in found:
+        for name, more in (("pre" + script, []), (script, rest), ("post" + script, [])):
+            if isinstance(scripts.get(name), str):
+                runs, _ = _heavy_runs(" ".join([scripts[name], *map(shlex.quote, more)]), d, words, depth + 1)
+                if runs:
+                    return runs[0][2]
+    if verb == script and not any(script in scripts for _, scripts in found):
+        return _heavy_word([verb, *rest], cwd, words, depth + 1)          # yarn vitest: the package's own program
+    return None
+
+
+def _heavy_word(argv: list[str], cwd: str | None, words: list[str], depth: int, docs: list[str] = ()) -> str | None:
+    """The heavy word this one command runs, or None."""
+    fed = any(os.path.basename(a) == "xargs" for a in argv)
+    argv = _trusted_unwrap(argv)
+    if not argv or depth > 8:
+        return None
+    name, args = os.path.basename(argv[0]), argv[1:]
+    name = re.sub(r"(?<=.)@[\w.^~-]+$", "", name)
+    name = re.sub(r"\.(bat|cmd|[cm]?js)$", "", name)
+    name = {"gradlew": "gradle", "py.test": "pytest"}.get(name, name)
+    again = lambda rest: _heavy_word((["xargs"] if fed and rest else []) + rest, cwd, words, depth + 1)  # noqa: E731
+    if name in _SHELLS or name == "eval":
+        codes = [" ".join(args)] if name == "eval" else next(
+            ([args[j + 1]] for j, a in enumerate(args[:-1]) if a[:1] == "-" and a[1:2] != "-" and "c" in a), docs)
+        return next((r[0][2] for r in (_heavy_runs(c, cwd, words, depth + 1)[0] for c in codes) if r), None)
+    if name not in words:
+        if re.fullmatch(r"python[\d.]*", name):
+            return again(_heavy_python(args))
+        if name == "coverage" and args[:1] == ["run"]:
+            return again(_heavy_python(args[1:]))
+        if name in ("node", "npx", "bunx", "uvx"):
+            return again(_skip_opts(args, _RUN_VALUE))
+        if name in ("uv", "poetry", "pipenv", "pdm", "hatch", "pipx") and args[:1] == ["run"]:
+            return again(_skip_opts(args[1:], _RUN_VALUE))
+        return _heavy_package(name, args, cwd, words, depth) if name in _PKG_TOOLS else None
+    if _HEAVY_LIGHT & set(args):
+        return None
+    if name == "gradle":
+        tasks, i = [], 0
+        while i < len(args):
+            if not args[i].startswith("-"):
+                tasks.append(args[i].rsplit(":", 1)[-1])
+            i += 2 if args[i] in _GRADLE_VALUE else 1
+        light = {"-m", "--dry-run"} & set(args) or tasks[:1] == ["help"] \
+            or any(t.endswith("Release") for t in tasks)          # assembleRelease, bundleRelease: a release step
+        return name if not light and any(_GRADLE_TASK.match(t) for t in tasks) else None
+    if name == "pytest" and "-V" in args or name == "vitest" and "-v" in args:
+        return None
+    if name == "playwright":
+        if args[:1] != ["test"]:
+            return None
+        args = args[1:]
+    if name == "vitest":
+        if args[:1] in (["list"], ["init"]):
+            return None
+        if args[:1] in (["related"], ["watch"], ["dev"]) or {"--watch", "-w"} & set(args):
+            return name
+        args = args[1:] if args[:1] in (["run"], ["bench"]) else args
+    return name if _heavy_files(args, cwd, fed) else None
+
+
+def _heavy_runs(cmd: str, cwd: str | None, words: list[str], depth: int = 0) -> tuple[list[tuple], bool]:
+    """([(place, argv, heavy word)], an ak command is there too). The place counts the commands after any `cd`
+    from 0; -1 = inside $(...). ValueError when the command cannot be read."""
+    if depth > 8:
+        return [], False
+    sc = _Scan()
+    text, _ = _scan(cmd, 0, None, sc)
+    found, kit = [], False
+    for part in (text, *sc.subs):
+        n = 0
+        for argv, redirs, _piped in _commands(part):
+            real = _trusted_unwrap(argv)
+            name = os.path.basename(real[0]) if real else ""
+            if name in ("cd", "pushd", "popd"):
+                t = real[1] if real[1:] else "~"
+                cwd = None if cwd is None or name == "popd" or "$" in t or t.startswith("-") \
+                    else os.path.join(cwd, os.path.expanduser(t))
+                continue
+            kit = kit or name in ("ak", "agentrykit")
+            docs = [sc.docs.get(t, "") if op == "<<" else t for op, t in redirs if op in ("<<", "<<<")]
+            word = _heavy_word(argv, cwd, words, depth, docs)
+            if word:
+                found.append((n if part is text else -1, argv, word))
+            n += 1
+    return found, kit
+
+
+_LEADING_CD = re.compile(r"""\s*(?:cd\s+(?:'[^']*'|"[^"]*"|[^\s;&|'"]+)\s*(?:&&|;|\n)\s*)*""")
+
+
+def _heavy_line(cmd: str, runs: list[tuple], kit: bool) -> str:
+    """`cmd` as it should be typed: through the queue."""
+    def slot(word: str) -> str:
+        return "ak slot run " + ("--kind browser " if word == "playwright" else "") + "-- "
+    kind = slot("playwright" if any(w == "playwright" for _, _, w in runs) else "")
+    cut = _LEADING_CD.match(cmd).end()
+    lead, rest = cmd[:cut], cmd[cut:].rstrip()
+    plain = lambda a: a not in _KEYWORDS and not re.match(r"[A-Za-z_]\w*\+?=", a)  # noqa: E731
+    place, argv, _ = runs[0]
+    if len(runs) == 1 and place == 0 and plain(argv[0]) and rest.startswith(argv[0]):
+        return lead + kind + rest
+    if kit and not any(_SUB in a for _, argv, _ in runs for a in argv):     # never a slot inside a slot
+        out = []
+        for _, argv, word in runs:
+            while argv[0] in _KEYWORDS:
+                argv = argv[1:]
+            words = [f'"{a}"' if "$" in a else shlex.quote(a) for a in argv]
+            out.append(slot(word) + ("" if plain(argv[0]) else "env ") + " ".join(words))
+        return " && ".join(out)
+    return lead + kind + "bash -c " + shlex.quote(rest)
+
+
+def _heavy_ok(cmd: str) -> str:
+    """The reason in an AK_HEAVY_OK="why" in front of `cmd` or of one of its commands, or ""."""
+    if "AK_HEAVY_OK" not in cmd:
+        return ""
+    sc = _Scan()
+    for part in (_scan(cmd, 0, None, sc)[0], *sc.subs):
+        for argv, _, _ in _commands(part):
+            for a in argv:
+                if a.startswith("AK_HEAVY_OK=") and a[12:].strip():
+                    return a[12:].strip()
+                if a not in _KEYWORDS and a not in ("env", "export") and not re.match(r"[A-Za-z_]\w*\+?=", a):
+                    break
+    return ""
+
+
+def _log_heavy_ok(event: dict) -> None:
+    """Log a heavy run that AK_HEAVY_OK let through (events: guard.heavy_ok). Never raises: the run goes ahead."""
+    try:
+        cmd, cwd = event["tool_input"]["command"], event.get("cwd") or os.getcwd()
+        root, reason = find_root(cwd), _heavy_ok(cmd)
+        if root is None or not reason or not heavy_why(cmd, cwd, load_policy(root), ok=False):
+            return
+        kit = os.path.dirname(PKG_DIR)          # the kit's own code, next to this file (never the chat's folder)
+        if kit not in sys.path:
+            sys.path.append(kit)
+        from agentrykit import _ccommon as C
+        role = os.environ.get("AGENTRYKIT_ROLE", "")
+        C.log_event(root, "guard.heavy_ok", role=role, chat=os.environ.get("AGENTRYKIT_NAME") or role,
+                    ticket=os.environ.get("AGENTRYKIT_TICKET", ""), what=cmd[:300], reason=reason[:200])
+    except Exception:  # noqa: BLE001 - logging must never stop a run that has its reason
+        pass
+
+
+def heavy_why(cmd: str, cwd: str, policy: dict, ok: bool = True) -> str | None:
+    """Why `cmd` must go through the queue, its last line the command to copy; or None. `ok`: AK_HEAVY_OK counts."""
+    words = policy.get("heavy_words") or []
+    if not policy.get("heavy_queue") or not policy.get("role") or not words \
+            or os.environ.get("AK_SLOT_KIND") or os.environ.get("AK_GATE") \
+            or not any(w in cmd for w in (*words, "npm", "yarn", "bun", "py.test")):
+        return None
+    try:
+        runs, kit = _heavy_runs(cmd, cwd, words)
+        line = _heavy_line(cmd, runs, kit) if runs else ""
+    except Exception:  # noqa: BLE001 - a queue rule must never block what it cannot read; the other rules still do
+        return None
+    if not runs or ok and _heavy_ok(cmd):
+        return None
+    return (f"{HEAVY_RAIL}: this starts {' and '.join(dict.fromkeys(w for _, _, w in runs))} on its own, beside the "
+            f"queued jobs, and can use up the machine's memory. Name up to {HEAVY_FILES} test files to run them "
+            f"directly. If it cannot wait (a release step), put AK_HEAVY_OK=\"why\" in front of your command: it runs "
+            f"and the reason is logged. Otherwise copy this line:\n{line}")
+
+
 def decide(event: dict, policy: dict | None = None) -> str | None:
     """Return a reason to block, or None to allow."""
     tool = event.get("tool_name", "")
@@ -2127,6 +2430,10 @@ def decide(event: dict, policy: dict | None = None) -> str | None:
     why = release_rail_why(tool, inp, policy)   # the lead releases: holds in 47 mode too
     if why:
         return why
+    if tool == "Bash" and isinstance(inp.get("command"), str):
+        why = heavy_why(inp["command"], cwd, policy)    # heavy runs go through the queue: 47 mode too
+        if why:
+            return why
     if policy.get("mode47"):                  # 47 mode: no guardrails (launch.mode47, the owner's switch) but one:
         cmd = inp.get("command") if tool == "Bash" else None
         return force_push_why(cmd, policy) if isinstance(cmd, str) else None    # force pushes
@@ -2205,8 +2512,13 @@ def hook_main(stdin=None) -> int:
     if why:
         if why.startswith(RELEASE_RAIL):
             alert_release_attempt(event, why)
+        if why.startswith(HEAVY_RAIL):         # its last line is a command to copy: nothing after it
+            print(f"Blocked by the guard: {why}", file=sys.stderr)
+            return 2
         print(f"Blocked by the guard: {why}. If this is needed, block your ticket and say why.", file=sys.stderr)
         return 2
+    if event.get("tool_name") == "Bash" and "AK_HEAVY_OK" in inp["command"]:
+        _log_heavy_ok(event)
     return 0
 
 

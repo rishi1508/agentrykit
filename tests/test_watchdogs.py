@@ -16,6 +16,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from agentrykit import channel as CH
+from agentrykit import load as L
 from agentrykit import watchdogs as WD
 
 # the machine gate scheduler sees no load (slots.machine_load): a busy box's loadavg would cap two gates to 1
@@ -45,6 +46,10 @@ class Base(unittest.TestCase):
         self._env = os.environ.get("AGENTRYKIT_STATE_DIR")
         os.environ["AGENTRYKIT_STATE_DIR"] = str(self.d / "state")
         self.cfg = {"channel": {"enabled": True}, "watchdogs": {"tmp_clean": False}}   # never this machine's /tmp
+        self.top = None                                      # the chat that uses the most memory; never this machine's
+        p = mock.patch.object(L, "hungriest", lambda now=None: self.top)
+        p.start()
+        self.addCleanup(p.stop)
 
     def tearDown(self):
         if self._env is None:
@@ -119,6 +124,15 @@ class MemGuard(Base):
         self.assertEqual(self.mem(20, 1740, disk=26), ["disk-ok"])
         self.assertTrue(all(p["from"] == "Memory and disk guard (watchdog)" for p in self.posts()))
 
+    def test_disk_warnings_name_what_must_stay(self):
+        f = WD.machine_dir().parent / "disk-keep.txt"
+        f.write_text("# never clean up\nDocker images old-bot (last copies).\n\nthe photo folder\n")
+        self.mem(20, 1000, disk=24)
+        self.assertTrue(self.posts()[-1]["body"].endswith(
+            "above 25 GB. NEVER remove: Docker images old-bot (last copies); the photo folder."))
+        self.mem(20, 1700, disk=7)
+        self.assertIn("NEVER remove: Docker", self.posts()[-1]["body"])
+
     def test_disk_warning_does_not_repeat_or_flap(self):
         """23-24 GB free for hours, and a post every 10 min woke every chat."""
         self.assertEqual(self.mem(20, 1000, disk=23), ["disk-warn"])
@@ -162,6 +176,60 @@ class MemGuard(Base):
         self.assertEqual(out, [])                            # 5 min old is not news; the repost (10 min) will be
 
 
+class EarlyWarning(Base):
+    """About 4 GB left: one line to the top chat of the project whose chat uses the most."""
+    def setUp(self):
+        super().setUp()
+        self.top = self.user(self.root)
+        self.cfg["watchdogs"].update(mem_warn_gb=0, mem_crit_gb=0)      # the early line alone
+        self.cfg["roles"] = {"assistant": {}, "lead": {}}
+
+    def user(self, root):
+        return {"project": "Shop", "root": str(root), "chat": "Shop Developer · T-7", "mem": 13 << 30,
+                "program": "vitest", "program_mem": 12 << 30}
+
+    def test_names_the_chat_and_its_program_to_the_top_chat_only(self):
+        self.assertEqual(self.mem(4, 1000), [])
+        self.assertEqual(self.mem(3.9, 1020), ["mem-early"])
+        p = self.posts()[-1]
+        self.assertEqual(p["to"], ["assistant"])
+        for x in ("3.9 GB", "Shop Developer · T-7", "13.0 GB", "vitest", "12.0 GB", "ak slot run"):
+            self.assertIn(x, p["body"])
+
+    def test_repeats_after_15_minutes_or_another_gb(self):
+        self.assertEqual(self.mem(3.9, 1000), ["mem-early"])
+        self.assertEqual(self.mem(3, 1020), [])
+        self.assertEqual(self.mem(2.9, 1040), ["mem-early"])
+        self.assertEqual(self.mem(6, 1060), [])
+        self.assertEqual(self.mem(3.5, 1080), [], "up and down again inside the 15 minutes is no news")
+        self.assertEqual(self.mem(2.9, 1040 + 880), [])
+        self.assertEqual(self.mem(2.9, 1040 + 900), ["mem-early"])
+
+    def test_only_the_owning_project_posts(self):
+        os.environ.pop("AGENTRYKIT_STATE_DIR")
+        other = self.d / "proj2"
+        other.mkdir()
+        self.top = self.user(other)
+        self.assertEqual(self.mem(3, 1000), [])
+        self.assertEqual(self.posts(), [])
+        out = WD.memguard(other, self.cfg, meminfo=meminfo(self.d, 3), psi=psi(self.d), disk_gb=100, now=1005)
+        self.assertEqual(out, ["mem-early"])
+
+    def test_the_alarms_stay_and_nobody_known_or_a_failure_is_silent(self):
+        self.cfg["watchdogs"].update(mem_warn_gb=8, mem_crit_gb=5)
+        self.assertEqual(self.mem(3, 1000), ["mem-crit", "mem-early"])
+        self.top = None
+        self.assertEqual(self.mem(1, 1020), [])
+        with mock.patch.object(L, "hungriest", side_effect=OSError):
+            self.assertEqual(self.mem(1, 1040), [])
+        self.top = self.user(self.root)
+        self.assertEqual(self.mem(1, 1060), ["mem-early"], "said as soon as it is known")
+
+    def test_zero_turns_it_off(self):
+        self.cfg["watchdogs"]["mem_early_gb"] = 0
+        self.assertEqual(self.mem(0.5, 1000), [])
+
+
 class TmpClean(Base):
     """Finished chats' temp folders go under the disk warning line, only when every check passes."""
     def setUp(self):
@@ -195,8 +263,25 @@ class TmpClean(Base):
             out = self.clean()
         self.assertFalse(os.path.exists(d))
         self.assertEqual([x[0] for x in out], ["tmp-clean"])
-        self.assertIn("removed 1 finished chats' temp folders", out[0][1])
+        self.assertIn("removed 1 temp folders of finished chats and test runs", out[0][1])
         self.assertEqual(self.clean(), [])                   # nothing left: no post
+
+    def test_what_a_cut_off_vitest_run_left_goes_too(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        def left(name, *inside, age_h=48):
+            for n in inside:
+                os.makedirs(os.path.join(tmp, name, n))
+            old = time.time() - age_h * 3600
+            for top, dirs, _ in os.walk(os.path.join(tmp, name), topdown=False):
+                os.utime(top, (old, old))
+            return os.path.join(tmp, name)
+        gone = left("A1WMaIi6Ft9Rvzuzp-tZ1", "ssr", "web")
+        stay = [left("B1WMaIi6Ft9Rvzuzp-tZ1", "ssr", "web", age_h=1), left("C1WMaIi6Ft9Rvzuzp-tZ1", "ssr", "notes"),
+                left("short", "ssr", "web"), left("D1WMaIi6Ft9Rvzuzp-tZ1", "web")]
+        WD.tmp_clean(self.cfg, self.st, time.time(), root=self.t, procs={stay[3] + "/web/x"}, tickets="", tmp=tmp)
+        self.assertFalse(os.path.exists(gone))
+        self.assertEqual([d for d in stay if not os.path.isdir(d)], [])
 
     def test_a_small_clean_up_is_not_posted(self):
         d = self.mk("112", mb=2)
@@ -310,7 +395,7 @@ class Renderer(Base):
         exe = d / "python3"
         shutil.copy(sys.executable, exe)
         return subprocess.Popen([str(exe), "-c", "b = bytearray(64 << 20); import time; time.sleep(60)"],
-                                stdin=subprocess.DEVNULL)
+                                stdin=subprocess.DEVNULL, env={**os.environ, "PYTHONHOME": sys.base_prefix})  # a copied python finds its library
 
     def test_guarded_only_by_path(self):
         self.assertTrue(WD.is_guarded_exe("/home/u/.cache/ms-playwright/chromium-1/chrome-linux/chrome", ["ms-playwright"]))

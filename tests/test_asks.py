@@ -233,10 +233,13 @@ class NeedTest(AsksBase):
                  "Nothing needs you or Asha here. Five of the six were already handled.\n\nThe one test account that "
                  "opted out stays off after updating.\n\nThe imprint correction still waits for Asha's yes.",
                  "Merged, nothing is red.\nNothing needed.\nThe colour waits for your pick.")
+        texts += ("I'm back up. Nothing is running and nothing is broken.\n\n- **Work:** one ticket is parked. It waits "
+                  "for Asha's decision after 31 December.\n\nNothing for you to do. This chat can be closed.",
+                  "I'm back, nothing to do. The colour waits for your pick.")
         for i, t in enumerate(texts):
             self.turn(t, i * 10)
         self.assertEqual(A.open_needs(), [])
-        self.assertEqual(len(self.home_queue()), 3)
+        self.assertEqual(len(self.home_queue()), 5)
         self.assertIn("it says that nothing is needed, so no new need) Nothing new needs you", self.home_queue()[0])
 
     def test_in_doubt_a_need_is_opened(self):
@@ -246,6 +249,8 @@ class NeedTest(AsksBase):
                                "Nothing needs you here. The release waits for your yes by 18:00.",
                                "Nothing needed from the server. The export waits for your answer.",
                                "Nothing needs you here. Which colour do you want?",
+                               "Nothing to do until 18:00. Then the export waits for your yes.",
+                               "Nothing for you to do. The export waits for your yes after the test, by 18:00.",
                                "Deploying needs Asha's word, but going back after a failure doesn't.")):
             with self.subTest(t):
                 self.turn(t, i * 10)

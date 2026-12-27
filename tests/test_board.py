@@ -294,6 +294,8 @@ class BoardCliTest(unittest.TestCase):
     def test_cli_requeue_parked_note_says_so(self):
         self.run_cli("add", "x")
         rc, out = self.run_cli("requeue", "T-1", "--note", "parked (waiting on): site publisher")
+        self.assertEqual(rc, 2)                                   # a park names what it waits for
+        rc, out = self.run_cli("requeue", "T-1", "--note", "site publisher", "--waits-for", "Asha")
         self.assertEqual(rc, 0)
         self.assertIn("[parked] not requeued", out)
         self.assertIn("`ak board set T-1 --status triaged`", out)

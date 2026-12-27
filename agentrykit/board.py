@@ -71,16 +71,22 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
+_ROOTS: dict[str, Path] = {}      # folder -> its main checkout: a board asks once per row
+
+
 def project_root(start: Path | None = None) -> Path:
     """The main checkout (not a worktree), so every worktree shares one board."""
     env = os.environ.get("AGENTRYKIT_ROOT")
     if env:
         return Path(env).resolve()
     cwd = Path(start or Path.cwd())
+    if (known := _ROOTS.get(str(cwd.absolute()))) and (known / ".git").exists():
+        return known
     try:
         common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
                                 capture_output=True, text=True, check=True).stdout.strip()
-        return Path(common).resolve().parent
+        root = _ROOTS[str(cwd.absolute())] = Path(common).resolve().parent
+        return root
     except (subprocess.CalledProcessError, FileNotFoundError):
         return cwd.resolve()
 
@@ -198,8 +204,10 @@ def parse_time(s: str) -> _dt.datetime:
 
 # a park can carry a machine-checkable wake condition; dispatch requeues the ticket once it is met.
 # A free-text park ("un-park when the rig finishes") is read by nobody, so it never wakes (seen twice).
-FREE_PARK_WARN = ("nothing wakes a free-text park: give --until-file PATH or --until-time WHEN "
-                  "(dispatch requeues it then), or requeue it yourself")
+# So a park names what it waits for; only a person's answer is not seen by itself.
+PARK_NEEDS = ("say what it waits for: --until-ticket ID (done), --until-time WHEN, --until-file PATH, or "
+              "--waits-for PERSON with --note what they have to say. The first three put it back in the queue by themselves "
+              "and tell the top chat")
 
 
 def parse_until_time(s: str, at: _dt.datetime | None = None) -> str:
@@ -221,13 +229,57 @@ def parse_until_time(s: str, at: _dt.datetime | None = None) -> str:
         raise BoardError(f"--until-time {s!r}: give an ISO time, HH:MM or +N[m|h|d]") from None
 
 
+def ticket_done(ref: str, b: Board) -> bool:
+    """Whether the ticket `ref` (ACME-12, or 12 for this board's own) is done; another project's key is looked up."""
+    key = ref.rpartition("-")[0].upper()
+    if key in ("", "T", b.key.upper()):
+        return b.get(f"T-{ref.rpartition('-')[2]}")["status"] == "done"
+    from agentrykit import registry
+    for p in registry.load():
+        if not p.missing and key_of(p.root).upper() == key:
+            return board_for(p.root).get(f"T-{ref.rpartition('-')[2]}")["status"] == "done"
+    raise BoardError(f"{ref}: no project has the ticket key {key}")
+
+
+def park_wake(a, b: Board, tid: str = "") -> dict:
+    """What the --until-… and --waits-for arguments of a park say."""
+    wake = {}
+    if a.until_file:
+        wake["file"] = str(Path(a.until_file).expanduser().resolve())
+    if a.until_time:
+        wake["time"] = parse_until_time(a.until_time)
+    for ref in re.split(r"[,\s]+", a.until_ticket.strip()) if a.until_ticket else ():
+        ticket_done(ref, b)                        # a ticket that does not exist is refused now, not waited for
+        own = ref.rpartition("-")[0].upper() in ("", "T", b.key.upper())
+        if own and tid and id_num(norm_id(ref)) == id_num(norm_id(tid)):
+            raise BoardError(f"{ref} cannot wait for itself")
+        wake.setdefault("tickets", []).append(shown(norm_id(ref), b.key) if own else ref.upper())
+    if a.waits_for:
+        if not a.note:
+            raise BoardError("--waits-for needs --note: what they have to say or do")
+        wake["person"] = clean_title(a.waits_for)
+    return wake
+
+
+def _wake_args(x, implies: str = "") -> None:
+    x.add_argument("--until-ticket", metavar="IDS",
+                   help=f"park it until these tickets are done (comma list; another project's as KEY-12): dispatch requeues it then{implies}")
+    x.add_argument("--until-file", metavar="PATH", help=f"park it until PATH exists: dispatch requeues it then{implies}")
+    x.add_argument("--until-time", metavar="WHEN",
+                   help="park it until WHEN (ISO time, HH:MM or +N[m|h|d]): dispatch requeues it then; "
+                        "with several --until-…, whichever comes first")
+    x.add_argument("--waits-for", metavar="PERSON", help=f"park it until this person has answered (--note says what); nothing requeues it by itself{implies}")
+
+
 def wake_text(wake: dict) -> str:
     parts = ([f"{wake['file']} exists"] if wake.get("file") else []) + \
-            ([f"{wake['time'][:16].replace('T', ' ')}"] if wake.get("time") else [])
+            ([f"{wake['time'][:16].replace('T', ' ')}"] if wake.get("time") else []) + \
+            ([f"{', '.join(wake['tickets'])} done"] if wake.get("tickets") else []) + \
+            ([f"{wake['person']} answers"] if wake.get("person") else [])
     return " or ".join(parts)
 
 
-def wake_due(t: dict, at: _dt.datetime) -> str:
+def wake_due(t: dict, at: _dt.datetime, b: Board | None = None) -> str:
     """Why a parked ticket's wake condition is met ("" = not yet, or it has none)."""
     w = t.get("wake") or {}
     if w.get("file") and Path(w["file"]).exists():
@@ -238,6 +290,10 @@ def wake_due(t: dict, at: _dt.datetime) -> str:
                 return f"{w['time'][:16].replace('T', ' ')} passed"
         except ValueError:
             pass
+    if w.get("tickets") and b:
+        with contextlib.suppress(BoardError, OSError, ValueError):       # a board that cannot be read: not yet
+            if all(ticket_done(x, b) for x in w["tickets"]):
+                return f"{', '.join(w['tickets'])} done"
     return ""
 
 
@@ -513,17 +569,20 @@ class Board:
             return t
 
     def requeue(self, tid: str, note: str = "", by: str | None = None, by_owner: bool = False,
-                wait_browser: bool = False) -> dict:
+                wait_browser: bool = False, wake: dict | None = None) -> dict:
         with self.lock():
             t = self.get(tid)
             self._hold_check(t, by_owner, "requeue")
             ts = now()
-            park = bool(PARK_NOTE.match(note))   # queued, dispatch would restart it within seconds
+            park = bool(wake or PARK_NOTE.match(note))   # queued, dispatch would restart it within seconds
             if park:
                 t["notes"].append(make_note(ts, by or me(), f"status {t['status']} -> parked"))
             t.update(status="parked" if park else "triaged", owner="", claim=None, updated=ts)
             if not park:
                 t.pop("wake", None)
+            elif wake:
+                t["wake"] = wake
+                t["notes"].append(make_note(ts, by or me(), "parked until " + wake_text(wake)))
             if wait_browser:               # dispatch holds it while a web sign-in it needs is not live
                 t["needs_browser"] = True
             if t.get("needs_browser"):     # each requeue starts a new wait (dispatch's priority hold)
@@ -560,19 +619,19 @@ class Board:
         woke = []
         with self.lock():
             for t in self.all():
-                why = wake_due(t, at) if t.get("status") == "parked" else ""
+                why = wake_due(t, at, self) if t.get("status") == "parked" else ""
                 if not why:
                     continue
                 ts = now()
                 t["notes"].append(make_note(ts, "dispatch", f"status parked -> triaged: woke, {why}"))
                 t.pop("wake", None)
-                t.update(status="triaged", owner="", claim=None, updated=ts)
+                t.update(status="triaged", owner="", claim=None, updated=ts, woke={"at": ts, "why": why})
                 self._write(t)
                 woke.append((t["id"], why))
         return woke
 
-    def queued(self, role: str | None = None) -> list[dict]:
-        q = [t for t in self.all() if t["status"] in QUEUED and not t.get("owner") and not t.get("mirror")
+    def queued(self, role: str | None = None, tickets: list[dict] | None = None) -> list[dict]:
+        q = [t for t in (self.all() if tickets is None else tickets) if t["status"] in QUEUED and not t.get("owner") and not t.get("mirror")
              and (not role or t["role"] == role)]
         return sorted(q, key=queue_key)
 
@@ -812,8 +871,14 @@ def _cmd_add(a):
         if not util.config_path(root).is_file():
             raise BoardError(f"{root} is not an AgentryKit project; run `ak init` in your repo first")
     hint = role_hint(check_role(a.role))
-    t = _board(a).add(a.role, a.title, a.scope or "", a.details or "", a.priority, a.model or "", a.category or "",
-                      a.source or "", a.status)
+    b = _board(a)
+    wake = park_wake(a, b)
+    if a.status == "parked" and not wake:
+        raise BoardError(f"not added: {PARK_NEEDS}")
+    t = b.add(a.role, a.title, a.scope or "", a.details or "", a.priority, a.model or "", a.category or "",
+              a.source or "", "parked" if wake else a.status)
+    if wake:
+        b.update(t["id"], note=a.note, wake=wake)
     print(shown(t["id"]))
     if hint:
         print(hint, file=sys.stderr)
@@ -847,6 +912,7 @@ def _cmd_list(a):
             ts = b.all(include_archive=a.all)
             return _filter(ts, a) + ([] if a.all or a.status else
                                      [t for t in boardpane.recent_done(ts) if not a.role or t["role"] == a.role])
+        fetch = boardpane.when_changed(fetch, [b.dir] + ([b.archive_dir] if a.all else []))
         root = None if getattr(a, "state", None) else project_root()
         return boardpane.run(fetch, a.watch, root, board=b)   # no cost line here (cost is on the Status tab)
     if not a.json:                       # the table needs six fields: read them through the index, not every file
@@ -931,32 +997,31 @@ def _cmd_set(a):
     if b.get(a.id).get("mirror") and (any(fields) or a.ask_owner):
         raise BoardError(f"{shown(a.id)} lives on another machine's board; the next `ak board sync` would undo "
                          f"this change. `ak take {shown(a.id)}` first (a --note alone is fine)")
-    wake = {}
-    if getattr(a, "until_file", None):
-        wake["file"] = str(Path(a.until_file).expanduser().resolve())
-    if getattr(a, "until_time", None):
-        wake["time"] = parse_until_time(a.until_time)
+    wake = park_wake(a, b, a.id)
     if wake:
         if a.status not in (None, "parked"):
-            raise BoardError("--until-file / --until-time are for a park: use --status parked (or leave --status out)")
+            raise BoardError("--until-… and --waits-for are for a park: use --status parked (or leave --status out)")
         a.status = "parked"
+    elif a.status == "parked" and not b.get(a.id).get("wake"):
+        raise BoardError(f"not parked: {PARK_NEEDS}")
     t = b.update(a.id, status=a.status, note=a.note, checkpoint=a.checkpoint, title=a.title, scope=a.scope,
                          details=a.details, priority=a.priority, model=a.model, owner=a.owner, role=a.role,
                          ask_owner=a.ask_owner, by_owner=owner_session(), wake=wake or None)
     print(f"{t['id']} [{SHOWN_STATUS.get(t['status'], t['status'])}]"
           + (f" until {wake_text(t['wake'])}" if t.get("wake") else ""))
-    if t["status"] == "parked" and not t.get("wake"):
-        print(f"warning: {FREE_PARK_WARN}", file=sys.stderr)
     if hint:
         print(hint, file=sys.stderr)
 
 
 def _cmd_requeue(a):
-    t = _board(a).requeue(a.id, a.note or "", by_owner=owner_session(), wait_browser=a.wait_browser)
+    b = _board(a)
+    wake = park_wake(a, b, a.id)
+    if not wake and PARK_NOTE.match(a.note or ""):
+        raise BoardError(f"not parked: {PARK_NEEDS}")
+    t = b.requeue(a.id, a.note or "", by_owner=owner_session(), wait_browser=a.wait_browser, wake=wake)
     if t["status"] == "parked":
-        print(f"{t['id']} [parked] not requeued: a \"parked (waiting on)\" note parks it so dispatch does not restart it; "
+        print(f"{t['id']} [parked] not requeued: it waits until {wake_text(t['wake'])}; "
               f"`ak board set {t['id']} --status triaged` puts it back in the queue when it is ready")
-        print(f"warning: {FREE_PARK_WARN}", file=sys.stderr)
     else:
         print(f"{t['id']} [{SHOWN_STATUS.get(t['status'], t['status'])}] requeued")
     stop_after_requeue(t["id"], f"{t['id']} was parked by {me()}" if t["status"] == "parked"
@@ -1095,6 +1160,8 @@ def _register_verbs(s, only: tuple[str, ...] | None = None) -> None:
     x.add_argument("--category")
     x.add_argument("--from", dest="source", help="parent ticket or source")
     x.add_argument("--status", default="new", choices=STATUSES)
+    x.add_argument("--note")
+    _wake_args(x)
     x.set_defaults(func=_wrap(_cmd_add_checked))
 
     x = add_parser("list", help="list tickets (done hidden unless --all)")
@@ -1122,11 +1189,7 @@ def _register_verbs(s, only: tuple[str, ...] | None = None) -> None:
                    help="put this ticket in the owner's decision queue (the web page); a blocked one the top chat cannot answer goes there the same way. "
                         "--note is what the owner reads, on Home too: start with one plain sentence that says what to "
                         "do (\"Approve a new colour for the sign-in page.\"), no ids, paths or commands in it")
-    x.add_argument("--until-file", metavar="PATH",
-                   help="park it until PATH exists: dispatch requeues it then (implies --status parked)")
-    x.add_argument("--until-time", metavar="WHEN",
-                   help="park it until WHEN (ISO time, HH:MM or +N[m|h|d]): dispatch requeues it then; "
-                        "with --until-file, whichever comes first")
+    _wake_args(x, " (implies --status parked)")
     x.set_defaults(func=_wrap(_cmd_set))
 
     x = add_parser("attach", help="attach evidence (screenshots, recording, log, diff) to a ticket")
@@ -1139,6 +1202,7 @@ def _register_verbs(s, only: tuple[str, ...] | None = None) -> None:
     x = add_parser("requeue", help="put a ticket back in the queue (clears owner)")
     x.add_argument("id")
     x.add_argument("--note")
+    _wake_args(x)
     x.add_argument("--wait-browser", action="store_true",
                    help="it needs a web sign-in: dispatch holds it while one in dispatch.browser_signins is not live")
     x.set_defaults(func=_wrap(_cmd_requeue))

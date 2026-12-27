@@ -854,3 +854,41 @@ def test_a_title_wider_than_the_pane_leaves_no_dashes_before_it():
     assert W.read_screen(idle.replace("\x1b[2mkeep the tu/tum warning\x1b[0m", "keep it"))["draft"] == "keep it"
     prose = "\n".join(["a line of prose that ends in a dash ─", "❯ 1. Yes", "text"])
     assert W.read_screen(prose)["draft"] is None
+
+
+class TestNothingToDispatch(Base):
+    """The dispatcher is not started for a board on which nothing waits for a chat or has one."""
+
+    def test_only_a_waiting_or_running_ticket_starts_a_pass(self):
+        b = B.board_for(self.root)
+        from agentrykit import dispatch as D
+        with mock.patch.object(W.subprocess, "run") as run, mock.patch.object(D, "only_waits", lambda root: False):
+            run.return_value = mock.Mock(returncode=0, stderr="")
+            for status, want in (("done", 0), ("blocked", 0), ("review", 0), ("parked", 0), ("triaged", 1), ("in-progress", 1), ("new", 1)):
+                run.reset_mock()
+                with mock.patch.object(B.Board, "all", lambda _b, s=status, **k: [{"id": "T-1", "status": s, "notes": []}]), \
+                        mock.patch.object(B.Board, "last_unreadable", [], create=True):
+                    W.dispatch_once(self.root)
+                self.assertEqual(run.call_count, want, status)
+            b.dir.mkdir(parents=True, exist_ok=True)
+            (b.dir / "T-9.json").write_text("{half")
+            W.dispatch_once(self.root)
+            self.assertEqual(run.call_count, 2, "an unreadable board is the dispatcher's to say")
+
+    def test_a_pass_that_only_waits_starts_no_dispatcher(self):
+        from agentrykit import dispatch as D
+        A = D.Action
+        ticket = [{"id": "T-1", "status": "triaged", "notes": []}]
+        with mock.patch.object(W.subprocess, "run") as run, mock.patch.object(D, "gather", lambda *a: None), \
+                mock.patch.object(B.Board, "all", lambda _b, **k: ticket), \
+                mock.patch.object(B.Board, "last_unreadable", [], create=True):
+            run.return_value = mock.Mock(returncode=0, stderr="")
+            for acts, want in (([A("skip", "T-1", reason="developer cap 8 reached")], 0), ([], 0),
+                               ([A("skip", "T-1", reason="waits for sign-in hub: ask")], 1),       # its alert is the dispatcher's
+                               ([A("skip", "T-2"), A("start", "T-1")], 1), ([A("requeue", "T-1")], 1), (None, 1)):
+                run.reset_mock()
+                decide = mock.Mock(return_value=acts) if acts is not None else mock.Mock(side_effect=ValueError("broken"))
+                with mock.patch.object(D, "decide", decide):
+                    W.dispatch_once(self.root)
+                self.assertEqual(run.call_count, want, acts)
+

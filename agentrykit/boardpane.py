@@ -109,7 +109,8 @@ def who(t: dict) -> str:
     owner = term.clean(t.get("owner") or "")
     if not owner:
         return term.clean(t.get("role") or "")
-    owner = re.sub(r"\s*·\s*(" + re.escape(t["id"]) + "|" + re.escape(B.shown(t["id"])) + r")$", "", owner)
+    if "·" in owner:
+        owner = re.sub(r"\s*·\s*(" + re.escape(t["id"]) + "|" + re.escape(B.shown(t["id"])) + r")$", "", owner)
     role = (t.get("role") or "").replace("-", " ")
     m = re.search(r"\b" + re.escape(role) + r"\b", owner, re.I) if role else None
     return owner[m.start():] if m and m.start() else owner
@@ -118,9 +119,9 @@ def who(t: dict) -> str:
 def row(t: dict, width: int, now: _dt.datetime | None = None, *, idw: int = 0, colour: bool = False,
         selected: bool = False, owner: str = "") -> str:
     """One ticket in exactly `width` columns: mark, id, title cut with …, then who is on it (when given and the
-    title keeps 12 columns), then the age."""
+    title keeps 22 columns), then the age."""
     mark, code = MARKS.get(t.get("status"), ("?", ""))
-    sid = B.shown(t["id"])
+    sid = t["id"]              # the project's own page: T-12, so more of the title fits
     idw = max(idw, len(sid))
     age = term.age(t.get("updated", ""), now)
     titlew = width - idw - 7                      # mark, space, id, space, title, space, 3-column age
@@ -129,7 +130,7 @@ def row(t: dict, width: int, now: _dt.datetime | None = None, *, idw: int = 0, c
         titlew = width - idw - 3
     right = ""
     if owner:
-        room = min(term.width(owner), max(0, titlew - 12 - 2))
+        room = min(term.width(owner), max(0, titlew - 22 - 2))
         if room >= min(4, term.width(owner)):
             right = "  " + term.clip(owner, room)
             titlew -= term.width(right)
@@ -144,7 +145,7 @@ def row(t: dict, width: int, now: _dt.datetime | None = None, *, idw: int = 0, c
 
 
 TITLE = "YOUR TASKS"
-EMPTY = "Nothing yet. Type a task in the box below and press Enter."
+EMPTY = "Nothing yet. Tell the chat what you want, or press n."
 
 
 def header(ts: list[dict], clock: str, paused: bool = False, extra: str = "", colour: bool = False,
@@ -180,7 +181,7 @@ def body_lines(ts: list[dict], width: int, *, now: _dt.datetime | None = None, s
     lines: list[str] = []
     at = -1
     rows = live(ts)
-    idw = max([len(B.shown(t["id"])) for t in rows] or [0])
+    idw = max([len(t["id"]) for t in rows] or [0])
     if accepted:
         lines.append(term.paint(term.clip(f"Accepted for you ({len(accepted)})", width), "1", colour))
         lines += [term.clip("  " + term.clean(x), width) for x in accepted]
@@ -208,7 +209,7 @@ def body_lines(ts: list[dict], width: int, *, now: _dt.datetime | None = None, s
             i += 1
         lines.append("")
     if done:
-        ids = " ".join(B.shown(t["id"]) for t in done)
+        ids = " ".join(t["id"] for t in done)
         text = term.clip(f"✓ Done ({len(done)}) {ids}", width)
         lines.append(term.paint(text, MARKS["done"][1], colour))
     while lines and lines[-1] == "":
@@ -679,11 +680,44 @@ class PaneGuard:
         return True
 
 
+def when_changed(fetch, dirs, *, clock=time.monotonic, at_most: float = 30.0):
+    """`fetch`, run again only when a ticket was written. The kit replaces a ticket's file, which changes its
+    folder's time: one look per folder instead of reading every ticket. A file edited in place shows after `at_most` s."""
+    last: dict = {"sig": None, "at": 0.0, "got": []}
+
+    def again():
+        try:
+            sig = [os.stat(d).st_mtime_ns for d in dirs]
+        except OSError:
+            sig = None
+        now = clock()
+        if sig is None or sig != last["sig"] or now - last["at"] >= at_most:
+            last.update(got=fetch(), sig=sig, at=now)     # a failed read raises and is tried again
+        return list(last["got"])
+    return again
+
+
+def in_sight(run=None) -> bool:
+    """Somebody can see this pane: its window is the current one of a session with a terminal on it. True when
+    tmux does not say."""
+    pane = os.environ.get("TMUX_PANE")
+    if not pane:
+        return True
+    try:
+        said = (run or PaneGuard._tmux)(["display-message", "-p", "-t", pane, "#{window_active} #{session_attached}"]).split()
+    except OSError:
+        return True
+    return len(said) != 2 or (said[0] == "1" and said[1] != "0")
+
+
+GUARD_SEC = 15.0        # an unchanged board looks at its pane's copy mode this often
+
+
 def loop(view: View, every: float, out, read_key, on_action=None, guard: PaneGuard | None = None,
          clock=time.monotonic) -> int:
     """Draw, wait up to `every` seconds for a key, repeat. q or Ctrl-C ends it without a traceback. The board is
     read again only every `every` seconds and after an action: a key redraws from the copy it has."""
-    size, prev, fetched = None, None, None
+    size, prev, fetched, guarded = None, None, None, None
     live = getattr(out, "isatty", lambda: False)()   # a test's buffer is not a tmux pane
     pane = os.environ.get("TMUX_PANE")
     guard = (guard or (PaneGuard(pane) if pane else None)) if live else None
@@ -699,8 +733,9 @@ def loop(view: View, every: float, out, read_key, on_action=None, guard: PaneGua
             if changed:                          # a full clear on the first frame, a resize and
                 out.write((term.CLEAR if now != size else "") + text)   # after another screen; no stale scrollback
                 out.flush()
-            if guard and (changed or due):       # at most one tmux call a frame, none for a key that changed nothing
-                guard.tick(scrub=changed)
+            if guard and (changed or due and (guarded is None or clock() - guarded >= GUARD_SEC)):
+                guard.tick(scrub=changed)        # at most one tmux call a frame, none for a key that changed nothing
+                guarded = clock()
             size, prev = now, text
             act = view.key(read_key(every))
             if act == "quit":
@@ -724,14 +759,55 @@ def plain(ts: list[dict], out, now: _dt.datetime | None = None, clock: str = "")
     out.flush()
 
 
+def _code_now() -> str:
+    from agentrykit import watcher
+    try:
+        return watcher.kit_head()
+    except Exception:  # noqa: BLE001 - not known: the pane stays as it is
+        return ""
+
+
+def _code_newer(started: str, said: dict) -> bool:
+    """The watchers' own check (the new code must import); quiet, a line would land in the picture."""
+    import io
+    from agentrykit import watcher
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            return watcher.restart_due(started, None, said)
+    except Exception:  # noqa: BLE001 - the pane goes on
+        return False
+
+
+def _scrolled_up() -> bool:
+    """Somebody reads or copies in this pane with tmux's own scrolling."""
+    import subprocess
+    pane = os.environ.get("TMUX_PANE")
+    if not pane:
+        return False
+    try:
+        return subprocess.run(["tmux", "-u", "display-message", "-p", "-t", pane, "#{pane_in_mode}"], capture_output=True, text=True,
+                              timeout=5).stdout.strip() != "0"
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
+RENEW_EVERY, RENEW_IDLE = 60, 180      # s: how often a pane looks for new code, and how long nobody has touched it
+
+
 class _Keys:
-    """The terminal in cbreak mode with the cursor hidden; restored on exit, and around `cooked()`."""
+    """The terminal in cbreak mode with the cursor hidden; restored on exit, and around `cooked()`. With
+    `renew` (says whether the view is at rest: not scrolled, nothing open or picked) the program starts itself again,
+    in its pane, once the kit's code is newer and no key was pressed for RENEW_IDLE."""
+    renew = None
     settle = RESIZE_SETTLE
     split = staticmethod(lambda data: wheel_keys(split_keys(data)))
 
-    def __init__(self, out):
+    def __init__(self, out, renew=None):
         self.out = out
         self.fd = sys.stdin.fileno()
+        self.renew = renew
+        self.touched = self.looked = time.monotonic()
+        self.code, self.said = _code_now() if renew else "", {}
         self.old = None
         self.wake = None
         self._pending: list[str] = []              # keys read ahead (a paste, a held key) not yet handed out
@@ -773,9 +849,18 @@ class _Keys:
                 os.read(self.wake[0], 64)
             self.resized = True
             ready, _, _ = select.select([self.fd], [], [], 0)
+        now = time.monotonic()
         if self.fd not in ready:
+            if self.renew and now - self.looked >= RENEW_EVERY and now - self.touched >= RENEW_IDLE:
+                self.looked = now
+                if self.renew() and _code_newer(self.code, self.said) and not _scrolled_up():
+                    self.__exit__()
+                    os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
             return ""
-        self._pending = self.split(os.read(self.fd, 256).decode(errors="ignore"))
+        text = os.read(self.fd, 256).decode(errors="ignore")
+        if not text.startswith("\x1b]11;"):     # the terminal's answer about its colours, every few seconds: nobody's hand
+            self.touched = now
+        self._pending = self.split(text)
         return self._pending.pop(0) if self._pending else ""
 
     def cooked(self):
@@ -941,7 +1026,7 @@ def run(fetch, every: float, root=None, out=None, extra=None, board=None) -> int
                 panels=panels, panel_lines=lambda p, w, h: PA.panel_lines(root, p, w, h), inbox=inbox_open,
                 waiting_for=waiting_for(root), accepted=lambda: accepted_lines(root))
     term.mark_view()
-    with _Keys(out) as keys:
+    with _Keys(out, renew=lambda: view.mode == "list" and not view.sel and not view.top) as keys:
         def on_action(act: str, t: dict | None) -> None:
             with keys.cooked():
                 try:

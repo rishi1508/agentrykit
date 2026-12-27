@@ -88,6 +88,29 @@ class HomeSayTest(Base):
         self.assertEqual(self.sent, [("%9", "[slack] first"), ("%9", "[slack] second")])
         self.assertEqual(self.queue(), [])
 
+    def test_urgent_is_tried_again_and_goes_before_the_waiting_ones(self):
+        self.why = "an unsent draft is on its input line"
+        H.say("old", "slack")
+        naps = []
+        with mock.patch("agentrykit.projects.time.sleep", side_effect=lambda s: naps.append(s) or setattr(self, "why", "")):
+            rc, out, err = self.ak("home", "say", "now!", "--from", "slack", "--urgent")
+        self.assertEqual((rc, out.strip()), (0, "typed into the Home chat"), err)
+        self.assertEqual(naps, [PJ.URGENT_GAP_SEC])
+        self.assertEqual(self.sent, [("%9", "[slack] now!")])
+        self.assertEqual([m["text"] for m in self.queue()], ["old"])       # keeps its own timing
+        self.assertEqual([e["verb"] for e in self.log()][-3:], ["say", "say-not-sent", "say-delivered"])
+
+    def test_urgent_with_no_home_chat_waits_without_tries(self):
+        with mock.patch.object(CP, "home_pane", return_value=None), \
+                mock.patch("agentrykit.projects.time.sleep", side_effect=AssertionError):
+            self.assertEqual(H.say("now!", "slack", urgent=True), f"queued: {PJ.NO_CHAT}")
+        self.assertTrue(self.queue()[0]["urgent"])
+
+    def test_urgent_in_the_owners_name_is_refused_not_dropped_later(self):
+        with self.assertRaisesRegex(PJ.ActError, "names the owner"):
+            H.say("now!", "the owner", urgent=True)
+        self.assertEqual((self.sent, self.queue()), ([], []))
+
     def test_multi_line_text_becomes_one_line(self):
         H.say("line one\n  line two\r\nthree", "slack")
         self.assertEqual(self.sent, [("%9", "[slack] line one line two three")])

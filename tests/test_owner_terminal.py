@@ -345,11 +345,11 @@ class StopTest(OwnerBase):
         C.up(self.root, cfg)
         st = json.loads((self.d / "tmux.json").read_text())
         win = next(iter(st["sessions"].values()))["windows"][0]
-        self.assertEqual(len(win["panes"]), 3)          # the chat, the board, the task box under it
+        self.assertEqual(len(win["panes"]), 3)          # the chat, the board, the pane under it
         self.assertEqual(C.up(self.root, cfg), [], "nothing to do while all three panes are there")
         win["panes"].pop()                         # the task box closed
         (self.d / "tmux.json").write_text(json.dumps(st))
-        self.assertEqual(C.up(self.root, cfg), ["task box is back"])
+        self.assertEqual(C.up(self.root, cfg), ["the pane under the board is back"])
         st = json.loads((self.d / "tmux.json").read_text())
         win = next(iter(st["sessions"].values()))["windows"][0]
         win["panes"][1:] = []                      # the owner pressed q (or Ctrl-C) on the board pane: both go
@@ -359,18 +359,18 @@ class StopTest(OwnerBase):
         st = json.loads((self.d / "tmux.json").read_text())
         self.assertEqual(len(next(iter(st["sessions"].values()))["windows"][0]["panes"]), 3)
 
-    def test_only_the_board_closed_brings_back_one_task_box_not_two(self):
+    def test_only_the_board_closed_brings_back_one_pane_under_it_not_two(self):
         import json
         cfg = B.kit_config(self.root)
         C.up(self.root, cfg)
         st = json.loads((self.d / "tmux.json").read_text())
         win = next(iter(st["sessions"].values()))["windows"][0]
-        win["panes"].pop(1)                        # the board closed; its task box stayed open
+        win["panes"].pop(1)                        # the board closed; the pane under it stayed open
         (self.d / "tmux.json").write_text(json.dumps(st))
         C.up(self.root, cfg)
         st = json.loads((self.d / "tmux.json").read_text())
         cmds = [p["cmd"] for p in next(iter(st["sessions"].values()))["windows"][0]["panes"]]
-        self.assertEqual(sum("board taskbox" in c for c in cmds), 1, cmds)
+        self.assertEqual(sum("home panel usage" in c for c in cmds), 1, cmds)
         self.assertEqual(sum("board list" in c for c in cmds), 1, cmds)
 
 

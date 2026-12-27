@@ -236,6 +236,42 @@ class TwoProjectTickTest(Base):
         self.assertIn("2 min", told[0])
         self.assertIn(str(f), told[0])
 
+    def note(self, name: str, minutes: float, text: str = "for your next start", **kw) -> None:
+        f = HT.home_dir() / "outbox" / R.resolve(name).key / "assistant"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with f.open("a") as fh:
+            fh.write(json.dumps({"at": HT._iso(at(minutes)), "by": "Asha (main)", "text": text, **kw}) + "\n")
+
+    def test_a_note_waits_for_the_next_start(self):
+        from agentrykit import home as H
+        with mock.patch.object(W, "lead_pane", return_value=None):
+            self.assertEqual(PJ.say("beta", None, "good to know", fyi=True), "queued")
+        [m] = PJ.outbox(R.resolve("beta").key)["assistant"]
+        self.assertTrue(m["fyi"])
+        self.note("beta", 0, fyi=True)
+        with mock.patch.object(H, "say") as told:
+            self.assertEqual(HT.tick(at(0)) + HT.tick(at(30)), [])      # no start, and no word to Home that it waits
+        told.assert_not_called()
+        self.note("beta", 31, "please look at the release")
+        did = HT.tick(at(31))
+        self.assertTrue(any("beta: start beta's Assistant (1 message(s) waiting)" in d for d in did), did)
+        self.chat("beta")
+        self.assertIn("beta: typed 3 waiting message(s) into beta's Assistant", HT.tick(at(32)))
+
+    def test_a_project_closed_on_purpose_stays_closed_until_there_is_something_new(self):
+        from agentrykit import up as U
+        t1 = self.board("alpha").add("developer", "build the thing")["id"]
+        state = B.kit_state_dir(self.roots["alpha"])
+        later = (B.parse_time(B.now()) + _dt.timedelta(seconds=2)).isoformat()
+        U._closed_file(state).write_text(later + "\n")                     # `ak down`, after the ticket
+        self.assertEqual(HT.tick(at(0)) + HT.tick(at(5)), [])
+        self.assertEqual(HT.snapshot(R.resolve("alpha"))["queued"], 0)     # and it holds no slot
+        U._closed_file(state).write_text("2020-01-01T00:00:00+00:00\n")    # the ticket is newer than the close
+        did = HT.tick(at(6))
+        self.assertTrue(any("alpha: start alpha's Assistant (1 queued" in d for d in did), did)
+        self.assertIsNone(U.closed_at(state), "a start ends it")
+        self.assertTrue(t1)
+
     def test_a_dead_watcher_of_a_running_project_is_restarted(self):
         self.board("alpha").add("developer", "build the thing")
         HT.tick(at(0))                                            # alpha's chat starts (with its watcher)
@@ -258,6 +294,17 @@ class TwoProjectTickTest(Base):
         cfg = self.roots["beta"] / ".agentrykit" / "config.toml"
         cfg.write_text(cfg.read_text() + "\n[lead]\nidle_close_min = 3\n")
         self.assertEqual(HT.snapshot(R.resolve("beta"))["idle_close_min"], 3)
+
+    def test_old_chats_are_only_measured_for_a_chat_that_can_be_closed_for_being_idle(self):
+        with mock.patch.object(HT, "_transcript_bytes", return_value=5) as measured, \
+                mock.patch.object(HT, "_close_min", return_value=0) as close, \
+                mock.patch.object(W, "lead_pane", return_value=None):
+            self.assertEqual(HT.snapshot(R.resolve("alpha"))["transcript_bytes"], 0)      # no open chat
+            W.lead_pane.return_value = "%1"
+            self.assertEqual(HT.snapshot(R.resolve("alpha"))["transcript_bytes"], 0)      # never closed
+            measured.assert_not_called()
+            close.return_value = 7
+            self.assertEqual(HT.snapshot(R.resolve("alpha"))["transcript_bytes"], 5)
 
     def test_exit_is_never_typed_over_a_draft_into_a_running_turn_or_in_copy_mode(self):
         t1 = self.board("alpha").add("developer", "x")["id"]

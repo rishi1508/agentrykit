@@ -67,7 +67,17 @@ SCHEMA: dict[str, Field] = {
     "project.stack": Field("str", "other", "Detected stack; drives the command defaults", choices=STACKS),
     # [commands]
     "commands.gate": Field("str", "", "Must exit 0 for `ak merge` to land; runs under the merge lock (empty = no gate)"),
+    "commands.gate_own_turn": Field("bool", False, "The gate command takes the machine's gate slot itself (`ak slot run`) for what it "
+                                   "runs here, so ak merge holds none meanwhile: for a gate that mostly runs elsewhere (ak cloud "
+                                   "run). Its wait for a slot then counts in commands.gate_timeout_min"),
     "commands.gate_timeout_min": Field("int", 60, "Gate is killed and the merge refused after this many minutes", min=1, max=1440),
+    "commands.main_check_branch": Field("str", "", "The branch the main check tests, when work collects on another one "
+                                        "than project.main_branch, e.g. an integration branch (empty = main)"),
+    "commands.night_run": Field("bool", True, "With [home] full_test_hours: the watcher starts the night's full run "
+                                "(false = you start it yourself, with `ak slot run`)"),
+    "commands.full_tests": Field("list", [], "Commands that run the whole test suite but do not look like it, such as a "
+                                 "script's name (part of the command, * allowed): `ak slot run` holds them to "
+                                 "[home] full_test_hours"),
     "commands.gate_inputs": Field("list", [], "More files the gate reads (globs, `**` = any folders): a branch changing "
                                   "one lands only with the owner. Added to what the gate and setup commands name "
                                   "(their scripts, package.json and lock files, pyproject.toml, conftest.py, Makefile)"),
@@ -243,6 +253,19 @@ SCHEMA: dict[str, Field] = {
     "report.style": Field("str", "plain", "plain = short sentences, no jargon; short = terse bullets; detailed = full",
                           choices=("plain", "short", "detailed")),
     "report.daily_cost_line": Field("bool", True, "Post one $/merge and $/ticket line a day"),
+    # [cloud]
+    "cloud.enabled": Field("bool", False, "`ak cloud run <job>` may send the committed code of this project to one of Claude's own "
+                           "cloud machines and run the jobs of .agentrykit/cloud.toml there. Off = it always answers 75: run it here"),
+    "cloud.github_owners": Field("list", [], "GitHub accounts whose code may go there. Every git remote of the repository must be "
+                                 "github.com/<one of them>; any other git host is always refused, and none too unless cloud.own_root fits"),
+    "cloud.own_root": Field("str", "", "For a repository without any git remote: the full id of its first commit "
+                            "(`git rev-list --max-parents=0 HEAD`). Its code may go there only when its whole history grew from that "
+                            "one commit; with a remote this is not looked at (empty = no remote is refused)",
+                            pattern=r"([0-9a-f]{40})?"),
+    "cloud.max_runs": Field("int", 2, "Cloud runs of this project at once", min=1, max=10),
+    "cloud.max_week_pct": Field("int", 85, "No cloud run once the login's weekly limit is this used: a cloud run uses the same limits",
+                                min=1, max=100),
+    "cloud.max_five_pct": Field("int", 85, "The same for the 5-hour limit", min=1, max=100),
     # [merge]
     "merge.push": Field("bool", False, "Push main after a merge (also needs approvals.push = false)"),
     "merge.remote": Field("str", "origin", "Remote for merge.push, for the ticket branch in PR mode, and the shared "
@@ -277,6 +300,9 @@ SCHEMA: dict[str, Field] = {
                                    "Risky paths: a merge changing one runs the full commands.gate even when "
                                    "commands.gate_slim is set (same globs as fast_lane_paths; protected files and "
                                    "gate inputs always count). Add the project's shared libraries"),
+    "merge.area_tests": Field("list", [], "With [home] full_test_hours: the own tests of a risky area, as \"glob => test "
+                              "glob\" (more test globs after commas). A change on merge.full_gate_paths whose files all "
+                              "match one runs commands.gate_slim plus these tests instead of the full gate"),
     "merge.slim_test_dirs": Field("list", [], "Opt-in: commands.gate_slim's {files} also names the tracked files "
                                   "under these folders (e.g. [\"tests\"]) whose text contains a changed file's "
                                   "path as a string (grep -lF) or import a changed Python module (src/a/b.py: a.b), so the "
@@ -339,6 +365,8 @@ SCHEMA: dict[str, Field] = {
                                    "refs/heads/<name>, globs ok (e.g. [\"main-check\"]). Every other force push "
                                    "is blocked: it can destroy merged work on a shared branch"),
     "guard.lead_releases": Field("bool", False, "A worker chat (any role but guard.trusted_roles and the main chat) may push only main and may not start, retry, play or cancel CI pipelines or jobs (glab, gh, the GitLab/GitHub API, CI connector tools), even in 47 mode; each attempt is logged (guard.release_blocked) and told to the top chat. For projects whose rules keep releases for the lead"),
+    "guard.heavy_queue": Field("bool", True, "Refuse a heavy test or build run (guard.heavy_words) that a chat starts outside ak slot run, with the corrected line to copy, even in 47 mode. A few named test files, --help/--list and jobs already inside a slot or the gate pass"),
+    "guard.heavy_words": Field("list", ["vitest", "gradle", "playwright", "pytest"], "The programs guard.heavy_queue counts as heavy, also through npm/pnpm/yarn scripts, npx and python -m; another name (e.g. \"jest\") is heavy unless it names a few test files"),
     "guard.extra_allow_paths": Field("list", [], "Extra folders a chat may write to outside its worktree (a leading ~ is expanded)"),
     # [channel]
     "channel.enabled": Field("bool", False, "Team message log with @mentions (ak channel, the cockpit's m key): "
@@ -365,6 +393,8 @@ SCHEMA: dict[str, Field] = {
     "watchdogs.mem_every_sec": Field("int", 20, "Memory guard: seconds between checks", min=5, max=3600),
     "watchdogs.mem_warn_gb": Field("float", 8.0, "Memory guard: warn when available RAM stays under this (2 readings in a row)", min=0, max=1024),
     "watchdogs.mem_crit_gb": Field("float", 5.0, "Memory guard: CRITICAL post under this much available RAM", min=0, max=1024),
+    "watchdogs.mem_early_gb": Field("float", 4.0, "Memory guard: under this much available RAM, one line to the top chat of the project whose chat uses the most, naming its program (0 = off)", min=0, max=1024),
+    "watchdogs.mem_early_repost_min": Field("int", 15, "Memory guard: minutes before that line is said again (sooner when another GB is gone)", min=1),
     "watchdogs.mem_psi_some": Field("int", 30, "Memory guard: post when tasks stalled on memory this % of the last 10 s (PSI some)", min=1, max=100),
     "watchdogs.mem_psi_full": Field("int", 5, "Memory guard: post when everything stalled on memory this % of the last 10 s (PSI full)", min=1, max=100),
     "watchdogs.mem_repost_min": Field("int", 10, "Memory guard: minutes before the same alarm is posted again", min=1),
@@ -514,6 +544,7 @@ SECTION_HELP = {
     "claude": "The Claude login the chats run on",
     "schedule": "Time zone and quiet hours",
     "report": "How reports read",
+    "cloud": "Heavy test jobs on Claude's cloud machines (ak cloud run)",
     "merge": "`ak merge` behaviour",
     "launch": "How chats start",
     "guard": "The PreToolUse guard hook",
@@ -565,12 +596,19 @@ class ConfigError(Exception):
 CONFIG_FIX = "Fix that line and run the command again (`ak config validate` checks the file)."
 
 
+_PARSED: dict[str, tuple[str, dict]] = {}      # path -> its text and what that parsed to: the ticker asks each pass
+
+
 def parse_file(path: str | Path) -> dict:
     """Read one TOML file. A file that does not parse raises ConfigError naming the file, the line and its text."""
     path = Path(path)
     text = path.read_text()
+    if (was := _PARSED.get(str(path))) and was[0] == text:
+        return copy.deepcopy(was[1])
     try:
-        return tomllib.loads(text)
+        d = tomllib.loads(text)
+        _PARSED[str(path)] = (text, copy.deepcopy(d))
+        return d
     except tomllib.TOMLDecodeError as e:
         m = re.search(r"\(at line (\d+), column \d+\)", str(e))
         line = int(m.group(1)) if m else None
@@ -1131,13 +1169,16 @@ def set_key(root: str | Path, key: str, text: str, force: bool = False) -> Any:
     with util.file_lock(util.kit_dir(root) / ".config.lock", timeout=10):
         raw = parse_file(path) if path.is_file() else {}
         value = parse_value(key, text)
+        before, _ = validate(Config(data=_deep_merge(default_tree(roles=()), raw), root=root, raw=raw))
         if key == "launch.mode47" and value is True and owner.chat_role() and (why := owner.mode47_on_refusal(root)):
             raise ConfigError(why)                          # 47 mode: the top chat may turn it off, never on
         _set_in(raw, key, value)
         new = Config(data=_deep_merge(default_tree(roles=()), raw), root=root, raw=raw)
         errors, _ = validate(new)
+        if fresh := [e for e in errors if e not in before]:     # a value that was already wrong blocks no other key
+            raise ConfigError("; ".join(fresh))
         if errors:
-            raise ConfigError("; ".join(errors))
+            print("ak config: was already wrong, set it too: " + "; ".join(errors), file=sys.stderr)
         save(root, raw)
         _owner_copy(root, key, value)
         from . import trust

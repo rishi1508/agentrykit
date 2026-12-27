@@ -207,6 +207,9 @@ def tick(root: Path, cfg: dict, st: dict, *, at: _dt.datetime | None = None,
                         urgent=p0)
                 elif s == "review":
                     add(f"review:{tid}:{t.get('updated', '')}", f"{sid} ready for review", urgent=p0)
+                w = t.get("woke") or {}
+                if w and prev.get(tid) == "parked":                     # what a parked ticket waited for is over
+                    add(f"woke:{tid}:{w['at']}", f"{sid} is no longer parked: {_short(w['why'])} → {_short(t.get('title', ''), 60)}")
             if s == "in-progress" and stuck_min:
                 gap = _quiet_for(quiet[tid], at)
                 if gap.total_seconds() > stuck_min * 60:
@@ -987,12 +990,33 @@ def run_once(root: Path, cfg: dict | None = None, *, at: _dt.datetime | None = N
     return sent
 
 
+def nothing_to_dispatch(root: Path) -> bool:
+    """No ticket waits for a chat or has one, so a pass would decide nothing. A parked one is woken here when its
+    time has come. A board that cannot be read is the dispatcher's to say."""
+    from agentrykit import board as B
+    try:
+        b = B.board_for(root)
+        if b.wake_parked():
+            return False
+        has = {t["status"] for t in b.all()}
+    except Exception:  # noqa: BLE001
+        return False
+    return not b.last_unreadable and has <= {"review", "blocked", "parked", "done"}
+
+
 def dispatch_once(root: Path) -> None:
     """The dispatch duty: B's `ak dispatch` (it takes its own non-blocking lock, so this is safe)."""
+    if nothing_to_dispatch(root):
+        return
     try:
-        import agentrykit.dispatch  # noqa: F401
+        from agentrykit import dispatch
     except Exception:
         return
+    try:
+        if dispatch.only_waits(root):
+            return
+    except Exception:  # noqa: BLE001 - the dispatcher says what is wrong
+        pass
     env = dict(_util.env_for(root), PYTHONPATH=_kit_path())
     try:
         r = subprocess.run([sys.executable, "-m", "agentrykit", "dispatch"], cwd=root, env=env,
@@ -1280,8 +1304,8 @@ def shared_board_once(root: Path, cfg: dict, state: Path | None = None) -> str:
 
 def _kit_path() -> str:
     kit = str(Path(__file__).resolve().parent.parent)
-    cur = os.environ.get("PYTHONPATH", "")
-    return kit if not cur else f"{kit}{os.pathsep}{cur}"
+    cur = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    return os.pathsep.join([kit] + [x for x in cur if x and x != kit])     # once: each start would add it again
 
 
 def running_pid(root: Path) -> int | None:
@@ -1449,6 +1473,7 @@ def run(root: Path, interval: float | None = None, *, max_ticks: int | None = No
 def _main_check_poll(root: Path, cfg: dict) -> None:
     from agentrykit import maincheck
     maincheck.poll_once(root, cfg)
+    maincheck.night_once(root, cfg)        # the night's full run
     maincheck.unchecked_once(root, cfg)    # retry a deferral, escalate main left unchecked
 
 

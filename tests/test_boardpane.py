@@ -159,7 +159,7 @@ class RowsTest(Fixture):
         ts = self.b.all()
         now = dt.datetime.now(dt.timezone.utc)
         lines = P.frame(ts, width=48, height=30, now=now, clock="12:00")
-        self.assertTrue(any(l.startswith(f"✓ Done (1) {B.shown('T-6', self.b.key)}") for l in lines), lines)
+        self.assertTrue(any(l.startswith(f"✓ Done (1) T-6") for l in lines), lines)
         self.assertFalse(any("Shipped thing" in l for l in lines))
         v = P.View(lambda: ts, size=lambda: (48, 30), now=lambda: now)
         for _ in range(10):
@@ -176,7 +176,7 @@ class RowsTest(Fixture):
         marks = {P.MARKS[s][0] for s in ("in-progress", "review", "blocked", "new", "parked", "done")}
         self.assertEqual(len(marks), 6)
         row = next(l for l in self.frame(48) if "T-3 " in l and "need you" not in l)
-        self.assertTrue(row.startswith(P.MARKS["blocked"][0] + f" {B.shown('T-3', self.b.key)} "), row)
+        self.assertTrue(row.startswith(P.MARKS["blocked"][0] + f" T-3 "), row)
 
     def test_row_ends_with_the_age(self):
         t = dict(self.b.get("T-2"), updated=ago(hours=3))
@@ -212,7 +212,7 @@ class RowsTest(Fixture):
     def test_empty_board_says_what_to_do(self):
         lines = P.frame([], width=48, height=24, now=NOW, clock="12:00")
         text = " ".join(lines)
-        self.assertIn("Type a task in the box below and press Enter", text)
+        self.assertIn("Tell the chat what you want, or press n", text)
         self.assertNotIn("ak add", text)                    # no shell command in the cockpit
 
     def test_selection_scrolls_into_view(self):
@@ -397,6 +397,35 @@ class RenderListTest(Fixture):
     def test_piped_list_cuts_a_very_long_title_with_an_ellipsis(self):
         self.assertIn(LONG[:69].rstrip() + "…", B.render_list(self.ts))
         self.assertNotIn(LONG[:70], B.render_list(self.ts))
+
+
+class QuietPaneTest(unittest.TestCase):
+    """A pane reads and draws only when there is something new and somebody to see it."""
+
+    def test_tickets_are_read_again_only_after_a_write_or_half_a_minute(self):
+        with tempfile.TemporaryDirectory() as d:
+            t, reads = [0.0], []
+            fetch = P.when_changed(lambda: reads.append(1) or [{"id": len(reads)}], [d], clock=lambda: t[0])
+            for t[0] in (0.0, 5.0, 10.0):
+                self.assertEqual(fetch(), [{"id": 1}])
+            os.utime(d, ns=(1, 1))                      # a ticket's file was replaced
+            self.assertEqual(fetch(), [{"id": 2}])
+            t[0] = 41.0                                 # one edited in place
+            self.assertEqual(fetch(), [{"id": 3}])
+
+    def test_a_failed_read_is_tried_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            got = mock.Mock(side_effect=[ValueError("half written"), [1]])
+            fetch = P.when_changed(got, [d])
+            self.assertRaises(ValueError, fetch)
+            self.assertEqual(fetch(), [1])
+
+    def test_a_pane_is_in_sight_in_the_current_window_of_an_attached_session(self):
+        with mock.patch.dict(os.environ, {"TMUX_PANE": "%1"}):
+            for said, want in (("1 1", True), ("1 0", False), ("0 2", False), ("", True)):
+                self.assertEqual(P.in_sight(lambda _argv, s=said: s), want, said)
+        with mock.patch.dict(os.environ, {"TMUX_PANE": ""}):
+            self.assertTrue(P.in_sight(lambda _argv: "0 0"))
 
 
 if __name__ == "__main__":

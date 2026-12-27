@@ -1,4 +1,5 @@
-"""Home's side pane: what needs the owner, what is happening, how much Claude is left.
+"""Home's side pane: what needs the owner, what is happening, how much Claude is left, how busy the
+computer is.
 
 `gather()` reads what the kit already knows (boards, allot.json), `render()` lays it out for any width and height,
 `run()` keeps it live. No model call, no ids, codes or paths on screen. Colour only repeats what a word or a sign
@@ -205,9 +206,18 @@ def _asked(n: dict, now: _dt.datetime) -> dict:
     return {"project": n["project"], "key": n["key"], "text": text, "named": n["project"].lower() in text.lower()}
 
 
+def gather_usage(now: _dt.datetime | None = None) -> dict:
+    """Only the readings all panes share (allot.json, load.json): no project is read."""
+    from agentrykit import home as H
+    from agentrykit import load
+    now = now or _dt.datetime.now().astimezone()
+    ws = windows(H._read_json("allot.json"), now)
+    return {"now": now, "part": "usage", "windows": ws, "pace": pace(ws, now), "load": load.read()}
+
+
 def gather(now: _dt.datetime | None = None) -> dict:
     from agentrykit import home as H
-    from agentrykit import asks, needs, web
+    from agentrykit import asks, load, needs, web
     from agentrykit import registry as R
     now = now or _dt.datetime.now().astimezone()
     need, rows, quiet, done, cs = [], [], 0, 0, chats(now.timestamp())
@@ -243,7 +253,8 @@ def gather(now: _dt.datetime | None = None) -> dict:
     rows.sort(key=lambda r: (BROKEN, WORKING, WAITING).index(r["state"]))
     need = [_asked(n, now) for n in asks.open_needs()] + need
     ws = windows(H._read_json("allot.json"), now)
-    return {"now": now, "need": need, "rows": rows, "quiet": quiet, "done": done, "windows": ws, "pace": pace(ws, now)}
+    return {"now": now, "need": need, "rows": rows, "quiet": quiet, "done": done, "windows": ws, "pace": pace(ws, now),
+            "load": load.read()}
 
 
 # ---------------------------------------------------------------- drawing: a line is [(text, colour name)]
@@ -371,11 +382,49 @@ def _claude(d: dict, w: int, lv: int) -> list:
     return [_to(ln, STATUS) if ln else ln for ln in out + ([[]] if pace_ and lv < 0 else []) + pace_]
 
 
+PARTS = (("tests", "▚", "amber", "Tests and builds"), ("chats", "█", "accent", "Chats"), ("kit", "▒", "accent", "AgentryKit itself"), ("other", "▓", "dim", "other"), ("free", "░", "track", "free"))
+
+
+def _computer(d: dict, w: int, lv: int) -> list:
+    """CPU and memory: tests and builds, chats, AgentryKit itself, other programs, free (agentrykit.load). The parts always make up the whole."""
+    from agentrykit import load
+    if lv > 5:
+        return []
+    x, out = d.get("load"), [[("THIS COMPUTER", BOLD)]]
+    if not x:
+        return [_to(ln, STATUS) for ln in out + [[("Not read yet", "dim")]]]
+    cpu = load.whole(x["cpu"]) if x["cpu"] else None
+    mem = load.whole(x["mem"], round(x["mem"]["total"] / (1 << 30) * 10))
+    if lv > 3:
+        out += [_row([(n, "")], [(v, "")], w) for n, v in (("CPU free", f"{cpu['free']}%" if cpu else "-"),
+                                                           ("Memory free" if w > 20 else "Memory", f"{mem['free'] / 10:.1f} GB"))]
+        return [_to(ln, STATUS) for ln in out]
+    lab = 9 if w >= NARROW else 7
+    for name, parts in (("CPU", x["cpu"]), ("Memory", x["mem"])):
+        n = load.whole(parts, w - lab) if parts else None
+        out.append([(term.pad(name, lab), "")] + ([(ch * n[k], tone) for k, ch, tone, _ in PARTS] if n else [(fit("Not read yet", w - lab), "dim")]))
+    if lv < 0:
+        out.append([])
+    run = load.testers(x)
+    for k, ch, tone, name in PARTS:
+        if k == "tests" and run and w >= 27:        # whose tests: they are not the kit's own work
+            room = w - 17                           # beside the mark, the % and the GB
+            both = "Tests of " + ", ".join(run)
+            name = both if len(both) <= room else fit(f"Tests of {run[0]}" + (f" +{len(run) - 1}" if run[1:] else ""), room)
+        else:
+            name = name if w >= 35 else {"tests": "tests", "kit": "kit"}.get(k, name.lower())
+        out.append(_row([(ch + " ", tone), (name, "")], [((f"{cpu[k]}%" if cpu else "-").rjust(4), ""),
+                                                         ((f"{mem[k] / 10:.1f} GB".rjust(10) if w >= 27 else f"{mem[k] / 10:.1f}G".rjust(6)), "")], w))
+    return [_to(ln, STATUS) if ln else ln for ln in out]
+
+
 def _blocks(d: dict, w: int, lv: int) -> list[list]:
     """The groups at level lv: -1 with extra air, 0 all of it, then less and less, from the bottom up."""
+    if d.get("part"):
+        return [_claude(d, w, lv), _computer(d, w, lv)]
     done = f"{d['done']} finished" if d["done"] else "Nothing finished yet"
     today = [[("TODAY", BOLD), ("   " + fit(done, w - 8), "")]] if lv < 2 else []
-    return [_need(d, w, lv), _work(d, w, lv), _claude(d, w, lv), today]
+    return [_need(d, w, lv), _work(d, w, lv), _claude(d, w, lv), _computer(d, w, lv), today]
 
 
 def _stack(blocks: list, gap: int) -> list:
@@ -395,14 +444,14 @@ def _beside(l: list, r: list, lw: int) -> list:
 def render(d: dict, w: int, h: int) -> list:
     """At most h lines of at most w columns, none of them cut by the terminal."""
     w = max(8, w)
-    if w < TINY or h < 6:
+    if (w < TINY or h < 6) and not d.get("part"):
         return _tiny(d, w, h)
     left, right = int(w > TINY), int(w >= NARROW + 2)       # a little air to the pane's borders
     w -= left + right
     out = []
     for lv in range(-1, 8):
         gap = 2 if lv < 0 else 1 if lv < 7 else 0
-        if w >= WIDE:
+        if w >= WIDE and not d.get("part"):
             lw = (w - 4) * 55 // 100
             out = _beside(_stack(_blocks(d, lw, lv)[:2], gap), _stack(_blocks(d, w - 4 - lw, lv)[2:], gap), lw)
         else:
@@ -468,6 +517,49 @@ def open_target(target: str) -> None:
         apex.tmux("select-window", "-t", f"={apex.SESSION}:{wid}")
 
 
+def open_status() -> None:
+    """From the pane under a project's board: that project's Status tab, or Home's when the board is looked at in Home."""
+    import os
+    from agentrykit import apex
+    from agentrykit import cockpitbar as CB
+    seen = [ln.split(None, 1) for ln in apex.tmux("list-clients", "-F", "#{client_activity} #{client_session}").splitlines()]
+    focus_chat()
+    pane = apex.tmux("list-panes", "-a", "-F", "#{pane_id} #{session_name}").splitlines()
+    mine = {ln.split(None, 1)[1] for ln in pane if ln.split(None, 1)[0] == os.environ.get("TMUX_PANE")}
+    here = max((s for s in seen if len(s) == 2 and s[1] in mine), default=None)
+    if here:
+        apex.tmux("select-window", "-t", f"={here[1]}:{CB.STATUS_TAB}")
+
+
+class Mode:
+    """The project's mode as the pane's title, and Shift+Tab to change it: what the task box used to do."""
+
+    def __init__(self):
+        from agentrykit import board as B
+        self.root, self.shown = B.project_root(), None
+
+    def show(self) -> None:
+        import os
+        from agentrykit import apex, taskbox
+        try:
+            on, _ = taskbox.mode(self.root)
+        except Exception:  # noqa: BLE001 - an unreadable switch file now; the next look tries again
+            return
+        if on != self.shown and os.environ.get("TMUX_PANE"):
+            apex.tmux("select-pane", "-t", os.environ["TMUX_PANE"], "-T", taskbox.MODE_ON if on else taskbox.MODE_OFF)
+            self.shown = on
+
+    def change(self) -> None:
+        from agentrykit import apex, taskbox
+        try:
+            why = taskbox.toggle(self.root)
+        except Exception as e:  # noqa: BLE001 - the pane keeps running
+            why = str(e).splitlines()[0] if str(e) else type(e).__name__
+        if why:
+            apex.tmux("display-message", why.replace("#", "##"))
+        self.show()
+
+
 def focus_chat() -> None:
     import os
     from agentrykit import apex
@@ -510,23 +602,26 @@ def keep_size(last_window: int) -> int:
     return window
 
 
-def _safe_gather() -> dict:
+def _safe_gather(part: str = "") -> dict:
     from agentrykit import registry as R
+    if part:
+        return gather_usage()
     try:
         return gather()
     except R.RegistryError:
         now = _dt.datetime.now().astimezone()
         return {"now": now, "need": [], "rows": [{"project": "Projects", "key": "", "state": BROKEN,
-                "text": "The list of projects can't be read"}], "quiet": 0, "done": 0, "windows": [], "pace": ""}
+                "text": "The list of projects can't be read"}], "quiet": 0, "done": 0, "windows": [], "pace": "",
+                "load": None}
 
 
-def run(every: float = 0, out=None) -> int:
-    """`ak home panel [--watch N]`: once, or live until the pane closes."""
+def run(every: float = 0, out=None, part: str = "") -> int:
+    """`ak home panel [usage] [--watch N]`: once, or live until the pane closes."""
     out = out or sys.stdout
     colour = term.colour_on(out)
     if not every or not (out.isatty() and sys.stdin.isatty()):
         w = shutil.get_terminal_size((80, 24)).columns if out.isatty() else 80
-        out.write("\n".join(ansi(render(_safe_gather(), w, 200), "", colour)) + "\n")
+        out.write("\n".join(ansi(render(_safe_gather(part), w, 200), "", colour)) + "\n")
         return 0
     from agentrykit.boardpane import _Keys, draw
 
@@ -534,16 +629,21 @@ def run(every: float = 0, out=None) -> int:
         settle = 0              # follow the border while it is dragged
         split = staticmethod(_PARTS.findall)
 
-    d, theme, pick, shown = _safe_gather(), "", "", ""
+    keep = (lambda last: last) if part else keep_size       # only Home's own pane remembers its width
+    go = (lambda target: open_status()) if part else open_target
+    mode = Mode() if part else None
+    d, theme, pick, shown = _safe_gather(part), "", "", ""
     read_at = time.monotonic()
     try:
-        with Keys(out) as keys:
-            window = keep_size(0)
+        with Keys(out, renew=lambda: not pick) as keys:
+            window = keep(0)
             out.write(ASK_BACKGROUND)
             out.flush()
             first = keys.read(0.3)          # nearly always the answer, so the first picture has its colours
             theme = theme_of(first)
             while True:
+                if mode:
+                    mode.show()
                 w, h = shutil.get_terminal_size((40, 24))
                 lines = render(d, w, h)
                 can = list(dict.fromkeys(t for _, _, t in targets(lines) if t))
@@ -555,24 +655,26 @@ def run(every: float = 0, out=None) -> int:
                     shown = text
                 if keys.resized:
                     keys.resized = False
-                    window = keep_size(window)
+                    window = keep(window)
                 k = keys.read(max(0.05, every - (time.monotonic() - read_at)))
                 m = re.match(r"\x1b\[<0;(\d+);(\d+)([Mm])", k)
                 if m and m[3] == "m":
                     target = at(lines, int(m[1]) - 1, int(m[2]) - 1)
-                    open_target(target) if target else focus_chat()
+                    go(target) if target else focus_chat()
                 elif k in ("\x1b[A", "\x1b[B", "\x1bOA", "\x1bOB", "j", "k") and can:
                     step = 1 if k in ("\x1b[B", "\x1bOB", "j") else -1
                     pick = can[(can.index(pick) + step) % len(can)] if pick else can[0 if step > 0 else -1]
                 elif k in ("\r", "\n") and pick:
-                    open_target(pick)
+                    go(pick)
                     pick = ""
                 elif k == "\x1b":
                     pick = ""
+                elif mode and k == "\x1b[Z":
+                    mode.change()
                 elif k.startswith("\x1b]11;"):
                     theme = theme_of(k) or theme
                 if time.monotonic() - read_at >= every:
-                    d, read_at = _safe_gather(), time.monotonic()
+                    d, read_at = _safe_gather(part), time.monotonic()
                     out.write(ASK_BACKGROUND)           # the terminal's theme may have changed
                     out.flush()
     except KeyboardInterrupt:

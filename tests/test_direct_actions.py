@@ -1,5 +1,6 @@
 """Main's direct actions in a project and their audit trail: `ak projects act` / `say`."""
 import json
+import os
 import sys
 from pathlib import Path
 from unittest import mock
@@ -9,6 +10,7 @@ from test_registry import Base  # noqa: E402
 
 from agentrykit import _ccommon as K  # noqa: E402
 from agentrykit import board as B  # noqa: E402
+from agentrykit import home_tick as HT  # noqa: E402
 from agentrykit import launch as L  # noqa: E402
 from agentrykit import projects as PJ  # noqa: E402
 from agentrykit import registry as R  # noqa: E402
@@ -124,6 +126,135 @@ class SayTest(DirectBase):
         self.assertEqual(sent, [("%7", "[Asha (main)] hello")])
         self.assertEqual(PJ.outbox(R.resolve("acme-app").key), {})
         self.assertEqual(self.audit()[-1]["after"], {"delivered": "typed", "where": "%7"})
+
+    # ---- --urgent, with a stand-in tmux pane
+    def urgent(self, screen, nap=None, lost=0, target=(), rows=(), **kw):
+        """`ak projects say --urgent` against a stub pane on a fake clock; `nap(n, sent)` runs in the n-th wait."""
+        from test_watcher import TestDelivery
+        now, naps = [0.0], []
+        p, sent = TestDelivery.tmux(None, screen, lost=lost, **kw)
+
+        def sleep(s):
+            naps.append(s)
+            now[0] += s
+            if nap:
+                nap(len(naps), sent)
+        clock = mock.Mock(monotonic=lambda: now[0], sleep=sleep)
+        with p, mock.patch.object(W, "lead_pane", return_value="%7"), mock.patch.object(L, "panes", return_value=list(rows)), \
+                mock.patch.object(PJ, "time", clock):
+            rc, out, err = self.ak("projects", "say", "acme-app", *target, "stop now", "--fyi", "--urgent")
+        return rc, out + err, sent, naps
+
+    def left(self):
+        return PJ.outbox(R.resolve("acme-app").key).get("assistant", [])
+
+    def test_urgent_is_typed_once_the_draft_is_gone(self):
+        from test_watcher import DRAFT, idle
+        free = []
+        rc, out, sent, naps = self.urgent(lambda d: idle(d) if free else DRAFT,
+                                          lambda n, _: free.append(1) if n == 3 else None)
+        self.assertEqual((rc, out.strip()), (0, "typed into the live chat"))
+        self.assertEqual(naps, [2.5] * 3)
+        self.assertEqual(sent.st["submitted"], ["[Asha (main)] stop now"])
+        self.assertEqual(self.left(), [])
+
+    def test_urgent_retries_when_the_input_line_changed(self):
+        """Seen once: other keys landed in the line while ours went in."""
+        from test_watcher import idle
+
+        def owner_done(n, sent):
+            sent.st["draft"] = ""
+        real, first = W._type_line, []
+
+        def type_line(target, line, **k):
+            if not first:
+                first.append(1)
+                return "not sent: the input line changed while the message went in; took the message back out"
+            return real(target, line, **k)
+        with mock.patch.object(W, "_type_line", side_effect=type_line):
+            rc, out, sent, naps = self.urgent(idle, owner_done)
+        self.assertEqual((rc, out.strip(), naps), (0, "typed into the live chat", [2.5]))
+        self.assertEqual(sent.st["submitted"], ["[Asha (main)] stop now"])
+
+    def test_urgent_never_types_over_a_draft_or_into_a_dialog_and_then_waits_first_in_line(self):
+        from test_watcher import DRAFT, idle, TestDelivery
+        key = R.resolve("acme-app").key
+        PJ.queue(key, "assistant", "x", "older")
+        for screen, why in ((DRAFT, "draft"), ("Do you want to proceed?\n 1. Yes\n 2. No\n", "no empty input line")):
+            rc, out, sent, naps = self.urgent(screen)
+            self.assertEqual((rc, list(sent)), (0, []))
+            self.assertIn("not typed: ", out)
+            self.assertIn(why, out)
+            self.assertIn("Queued", out)
+            self.assertEqual(sum(naps), 30)
+        self.assertEqual(len(self.left()), 3)
+        p, sent = TestDelivery.tmux(None, idle)
+        with p:
+            self.assertEqual(HT._deliver_outbox(key, "assistant", "%7", self.root), 3)
+        self.assertEqual(sent.st["submitted"], ["[Asha (main)] stop now"] * 2 + ["[x] older"])
+        self.assertEqual(self.left(), [])
+
+    def test_urgent_that_the_ticker_typed_meanwhile_is_not_typed_again(self):
+        from test_watcher import DRAFT, idle
+        free = []
+
+        def ticker(n, sent):
+            free.append(1)
+            HT._deliver_outbox(R.resolve("acme-app").key, "assistant", "%7", self.root)
+        rc, out, sent, _ = self.urgent(lambda d: idle(d) if free else DRAFT, ticker)
+        self.assertEqual((rc, out.strip()), (0, "typed into the live chat"))
+        self.assertEqual(sent.st["submitted"], ["[Asha (main)] stop now"])
+
+    def test_urgent_whose_enter_was_lost_is_pasted_once(self):
+        from test_watcher import idle
+        rc, out, sent, naps = self.urgent(idle, lost=W.SEND_ENTERS)
+        self.assertEqual((rc, len(naps)), (0, 1), out)
+        self.assertEqual(len([k for k in sent if k[0] == "-l"]), 1)
+        self.assertEqual(sent.st["submitted"], ["[Asha (main)] stop now"])
+
+    def test_an_older_message_on_the_line_is_finished_before_the_urgent_one(self):
+        from test_watcher import TestDelivery, idle
+        key = R.resolve("acme-app").key
+        PJ.queue(key, "assistant", "x", "waits")
+        PJ.queue(key, "assistant", "x", "on the line", pending=True)
+        PJ.queue(key, "assistant", "x", "now", urgent=True)
+        p, sent = TestDelivery.tmux(None, idle)
+        sent.st["draft"] = "[x] on the line"
+        with p:
+            HT._deliver_outbox(key, "assistant", "%7", self.root, urgent=True)
+        self.assertEqual(sent.st["submitted"], ["[x] on the line", "[x] now"])
+        self.assertEqual([m["text"] for m in self.left()], ["waits"])
+
+    def test_stopping_an_urgent_send_loses_nothing(self):
+        from test_watcher import DRAFT
+
+        def ctrl_c(n, sent):
+            raise KeyboardInterrupt
+        rc, out, sent, _ = self.urgent(DRAFT, ctrl_c)
+        self.assertEqual((rc, list(sent)), (0, []))
+        self.assertIn("stopped before the next try", out)
+        self.assertEqual([m["text"] for m in self.left()], ["stop now"])
+
+    def test_a_ctrl_c_during_a_try_waits_for_its_end(self):
+        import signal
+        done = []
+
+        def attempt():
+            os.kill(os.getpid(), signal.SIGINT)
+            done.append(1)
+            return ""
+        self.assertEqual((PJ._insist(attempt), done), ("", [1]))        # typed, and said so
+
+    def test_urgent_to_a_worker_is_tried_again_and_else_not_sent(self):
+        from test_watcher import DRAFT, idle
+        rows = [{"pane": "%3", "role": "developer", "ticket": "T-4", "window": "T-4"}]
+        free = []
+        rc, out, sent, _ = self.urgent(lambda d: idle(d) if free else DRAFT, lambda n, _: free.append(1),
+                                       target=("T-4",), rows=rows)
+        self.assertEqual((rc, sent.st["submitted"]), (0, ["[Asha (main)] stop now"]), out)
+        rc, out, sent, naps = self.urgent(DRAFT, target=("T-4",), rows=rows)
+        self.assertEqual((rc, list(sent), sum(naps)), (2, [], 30))
+        self.assertIn("not sent: ", out)
 
     def test_a_draft_or_copy_mode_is_reported_and_the_message_waits(self):
         sent = []

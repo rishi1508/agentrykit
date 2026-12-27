@@ -31,12 +31,16 @@ def need(name, text, named=False):
     return {"project": name, "key": name + "-1", "text": text, "named": named}
 
 
+GB = 1 << 30
+LOAD = {"mem": {"tests": 3 * GB, "chats": 4.1 * GB, "kit": 1.1 * GB, "other": 4.1 * GB, "free": 18.8 * GB, "total": 31.1 * GB}, "cpu": {"tests": 24, "chats": 12, "kit": 2, "other": 14, "free": 48}}
+
+
 def data(**kv):
     d = {"now": NOW, "need": [need("docs-site", "Approve a new colour for the sign-in page")],
          "rows": [row("acme-app", P.WORKING, "Card payments"), row("a-project-with-a-long-name", P.WORKING, "Investments value themselves daily"),
                   row("docs-site", P.WAITING, "Next: Intro page")],
          "quiet": 7, "done": 46, "windows": [win("5 hours", 57, at(22, 15, 50)), win("Week", 38, at(27, 13, 30))],
-         "pace": "runs out Wed evening"}
+         "pace": "runs out Wed evening", "load": LOAD}
     d.update(kv)
     return d
 
@@ -93,6 +97,19 @@ class SizeTest(unittest.TestCase):
 
 
 class WordsTest(unittest.TestCase):
+    def test_the_pane_under_a_projects_board(self):
+        d = {k: v for k, v in data().items() if k in ("now", "windows", "pace", "load")} | {"part": "usage"}
+        for w, h in ((37, 16), (24, 18), (24, 10), (37, 10)):
+            with self.subTest(w=w, h=h):
+                shown = P.ansi(P.render(d, w, h))
+                self.assertLessEqual(len(shown), h)
+                self.assertLessEqual(max(map(term.width, shown)), w)
+                text = "\n".join(shown)
+                for word in ("CLAUDE LEFT", "5 hours", "Week", "back", "THIS COMPUTER", "CPU", "Memory"):
+                    self.assertIn(word, text)
+                self.assertNotIn("…", text)
+                self.assertEqual("AgentryKit itself" in text or "▒ kit" in text, h > 10)
+
     def test_a_title_is_never_what_he_has_to_do(self):
         t = {"title": "P0 edit path double-quotes: an outbox 'edit'", "status": "blocked"}
         self.assertEqual(P.todo(t, "chat-app"), ("Answer a question in chat-app", True))
@@ -194,6 +211,33 @@ class OpenTest(unittest.TestCase):
 
 
 class WidthTest(unittest.TestCase):
+    def test_a_click_under_a_projects_board_opens_the_status_tab_where_he_looks(self):
+        calls = []
+
+        def tmux(*a):
+            calls.append(a)
+            if a[0] == "list-clients":
+                return "10 agentrykit-acme\n20 agentrykit-home\n30 elsewhere\n"
+            return "%7 agentrykit-acme\n%7 agentrykit-home\n%9 elsewhere\n" if "-a" in a else "%5\n%7\n"
+        with mock.patch("agentrykit.apex.tmux", tmux), mock.patch.dict(os.environ, {"TMUX_PANE": "%7"}):
+            P.open_status()
+        self.assertEqual([c for c in calls if c[0].startswith("select")],
+                         [("select-pane", "-t", "%5"), ("select-window", "-t", "=agentrykit-home:status")])
+
+    def test_the_mode_is_the_title_and_shift_tab_changes_it(self):
+        calls, on = [], [False]
+
+        def toggle(_root):
+            on[0] = not on[0]
+            return ""
+        with mock.patch("agentrykit.apex.tmux", lambda *a: calls.append(a) or ""), mock.patch.dict(os.environ, {"TMUX_PANE": "%7"}), \
+                mock.patch("agentrykit.taskbox.mode", lambda _r: (on[0], "default")), mock.patch("agentrykit.taskbox.toggle", toggle):
+            m = P.Mode()
+            m.show()
+            m.show()                # unchanged: tmux is not asked again
+            m.change()
+        self.assertEqual([c[-1] for c in calls], ["Mode: normal", "AK-47 · no blockers"])
+
     def test_only_his_own_drag_is_kept(self):
         from agentrykit import apex
         with tempfile.TemporaryDirectory() as t, mock.patch.object(P, "_size_file", lambda: Path(t) / "panel.json"):

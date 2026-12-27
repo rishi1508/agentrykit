@@ -679,7 +679,7 @@ class Broker:
         by = by_name(rec)
         box = self.home() / "outbox" / ref.key
         box.mkdir(parents=True, exist_ok=True)
-        line = {"at": _iso(), "by": by, "text": text}
+        line = {"at": _iso(), "by": by, "text": text, **{k: True for k in ("fyi", "urgent") if req.get(k) is True}}
         with U.file_lock(box / ".lock"):
             with (box / ref.top).open("a") as fh:
                 fh.write(json.dumps(line, ensure_ascii=False) + "\n")
@@ -1056,9 +1056,9 @@ def client_deploy(what: str, *, poll: float = JOB_POLL_SEC, sleep=time.sleep) ->
     return code
 
 
-def client_say(project: str | None, target: str | None, text: str) -> str:
+def client_say(project: str | None, target: str | None, text: str, fyi: bool = False, urgent: bool = False) -> str:
     """`ak projects say` run as the agent user: one line in its project's outbox, for the top chat."""
-    req = {"op": "outbox.write", "text": text}
+    req = {"op": "outbox.write", "text": text, **({"fyi": True} if fyi else {}), **({"urgent": True} if urgent else {})}
     if project:
         req["project"] = project
     if target:

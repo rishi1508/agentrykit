@@ -211,7 +211,7 @@ Answer it any of these ways:
 ak up --headless      # watcher + one dispatch, then `ak status` refreshing here; Ctrl-C leaves the team running
 ak status --watch 5   # look again later, from any terminal
 ak attach T-3         # follow one worker's output
-ak down               # stop the watcher; also ends --headless for the next `ak up`
+ak down               # close the project until something new comes in, stop the watcher; also ends --headless for the next `ak up`
 ```
 
 Headless workers are `claude -p` with the same lean flags, agent, guard and worktree as a cockpit

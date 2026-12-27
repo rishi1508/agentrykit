@@ -92,14 +92,30 @@ def _parse(s) -> _dt.datetime | None:
 
 def _transcript_bytes(root: Path, cfg: dict) -> int:
     from agentrykit import tokens as T
-    n = 0
-    for d in T.transcript_dirs(root, cfg):
-        for f in d.rglob("*.jsonl"):
-            try:
-                n += f.stat().st_size
-            except OSError:
-                pass
+    n, todo = 0, [str(d) for d in T.transcript_dirs(root, cfg)]
+    while todo:
+        try:
+            with os.scandir(todo.pop()) as it:
+                for e in it:
+                    if e.is_dir(follow_symlinks=False):
+                        todo.append(e.path)
+                    elif e.name.endswith(".jsonl"):
+                        n += e.stat().st_size
+        except OSError:
+            pass
     return n
+
+
+_READ: dict[str, object] = {}
+
+
+def _tickets(board) -> list[dict]:
+    """Every ticket, read again only when one was written (boardpane.when_changed). Only to look at."""
+    from agentrykit.boardpane import when_changed
+    key = str(board.dir)
+    if key not in _READ:
+        _READ[key] = when_changed(board.all, [board.dir], at_most=120)
+    return _READ[key]()
 
 
 def _workers(root: Path, cfg: dict) -> int:
@@ -153,9 +169,11 @@ def snapshot(p: R.Project) -> dict:
     top_name = RO.top_chat_name(cfg, p.root.name)
     board = B.board_for(p.root, cfg)
     try:
-        tickets, queued = board.all(), len(board.queued())
+        tickets = _tickets(board)
     except OSError:
-        tickets, queued = [], 0
+        tickets = []
+    waits = board.queued(tickets=tickets)
+    queued = len(waits)
     counts = {"open": 0, "queued": queued, "in-progress": 0, "blocked": 0, "review": 0}
     for t in tickets:
         s = t.get("status")
@@ -166,19 +184,32 @@ def snapshot(p: R.Project) -> dict:
     board_at = max((n.get("at", "") for t in tickets for n in t.get("notes") or [] if n.get("by") == top_name),
                    default="")
     snap.update(counts)
+    snap["urgent"] = any(t.get("priority") in ("P0", "P1") for t in waits)
+    from agentrykit import up as UP
+    pane = W.lead_pane(cfg) if C.lead_enabled(cfg) else None
+    closed = None if pane else UP.closed_at(B.kit_state_dir(p.root, cfg))
+    new = {t["id"] for t in tickets if closed is None or B.parse_time(t["updated"]) > closed}
+    if closed is not None:      # closed with `ak down`: only what came after it counts, and holds a slot
+        snap["queued"] = sum(t["id"] in new for t in waits)
+        snap["urgent"] = any(t.get("priority") in ("P0", "P1") for t in waits if t["id"] in new)
     from agentrykit import budget
     cost = budget.today(p.root, cfg, B.kit_state_dir(p.root, cfg))
+    waiting = PJ.outbox(p.key).get(top, [])
+    close = _close_min(p.root)
+    workers = _workers(p.root, cfg)
     snap.update({
         "cost_today": round(cost["usd"], 2) if cost else None, "daily_cap": budget.daily_cap(cfg),
         "top_role": top, "top_name": top_name, "chat": C.lead_enabled(cfg),
-        "top_pane": W.lead_pane(cfg) if C.lead_enabled(cfg) else None,
-        "workers": _workers(p.root, cfg),
+        "top_pane": pane,
+        "workers": workers,
         "watcher": bool(W.running_pid(p.root)),
         "max_chats": int(cfg_get(cfg, "limits.max_chats", 16) or 16),
-        "idle_close_min": _close_min(p.root),
-        "attention": sorted(t["id"] for t in tickets if t.get("status") in ATTENTION),
-        "outbox": len(PJ.outbox(p.key).get(top, [])),
-        "transcript_bytes": _transcript_bytes(p.root, cfg),
+        "idle_close_min": close,
+        "attention": sorted(t["id"] for t in tickets if t.get("status") in ATTENTION and t["id"] in new),
+        "outbox": len(waiting), "outbox_fyi": sum(bool(m.get("fyi")) for m in waiting),
+        # only the idle close asks whether a chat grew; every old chat's file is looked at for it
+        # (a chat with workers or waiting messages counts as active without it, see active_at)
+        "transcript_bytes": _transcript_bytes(p.root, cfg) if pane and close > 0 and not workers and not waiting else 0,
         "top_board_at": board_at,
         "last": max((t.get("updated", "") for t in tickets), default=""),
     })
@@ -193,8 +224,9 @@ def should_start(snap: dict, allot: int, prev: dict | None) -> str:
         return ""
     if snap.get("paused"):      # `ak stop`: a waiting message is typed in after `ak resume`
         return ""
-    if snap.get("outbox"):
-        return f"{snap['outbox']} message(s) waiting"
+    real = snap.get("outbox", 0) - snap.get("outbox_fyi", 0)      # a note (--fyi) waits for the next start
+    if real > 0:
+        return f"{real} message(s) waiting"
     if snap.get("queued") and allot > 0:
         return f"{snap['queued']} queued, {allot} slot(s)"
     seen = set((prev or {}).get("attention", snap.get("attention", [])))   # first sight is a baseline
@@ -233,6 +265,40 @@ def is_idle(snap: dict, prev: dict | None, now: _dt.datetime) -> bool:
 
 # ---------------------------------------------------------------- effects
 
+TIMER_SOON_MIN = 15        # a chat whose own timer is due this soon is not closed for being idle
+
+
+def _timers(s: dict, prev: dict | None, now: _dt.datetime, running: bool) -> list[dict]:
+    """The top chat's own timers still to come (chattimers.pending). A closed chat sets none, so they are read once,
+    when it is first seen closed, and kept in the ticker's state. One that came due after the chat's last sign of
+    life is still to come; not on the very first look at a project, where it may be weeks old."""
+    kept = (prev or {}).get("timers")
+    if not running and kept is not None:
+        return kept
+    from agentrykit import board as B
+    from agentrykit import chattimers as CT
+    from agentrykit import share
+    root = Path(s["root"])
+    cfg = B.kit_config(root)
+    f = share.transcript_of(B.kit_state_dir(root, cfg), cfg, s["top_role"], root)
+    if f is None:
+        return []
+    alive = _dt.datetime.fromtimestamp(f.stat().st_mtime, _dt.timezone.utc)
+    return CT.pending(f, alive if not running and (prev or {}).get("running") else now)
+
+
+def _due(timers: list[dict], by: _dt.datetime) -> list[dict]:
+    return [t for t in timers if (_parse(t.get("due")) or by) <= by]
+
+
+def _remind(s: dict, t: dict) -> None:
+    """A closed chat's own timer is due: it becomes a message, which starts the chat."""
+    from agentrykit import projects as PJ
+    due = _parse(t["due"]).astimezone().strftime("%d %b %H:%M")
+    PJ.queue(s["key"], s["top_role"], "your own timer",
+             f"{t['id']}, due {due}, while this chat was closed: {t['prompt'] or '(no text kept)'}")
+
+
 def _is_done(root: Path, tid: str) -> bool:
     from agentrykit import board as B
     try:
@@ -241,10 +307,27 @@ def _is_done(root: Path, tid: str) -> bool:
         return False
 
 
-def _deliver_outbox(key: str, role: str, pane: str, root: Path | None = None, cfg: dict | None = None) -> int:
+def _urgent_first(msgs: list[dict], pane: str, only: bool) -> list[dict]:
+    """The urgent messages before all others, but behind one of ours that still sits on the input line:
+    nothing can be typed until its Enter is taken. `only`: leave the others out."""
+    from agentrykit import watcher as W
+    if not any(m.get("urgent") for m in msgs):
+        return [] if only else msgs
+    ident = W.pane_ident(pane) if any(m.get("pending") for m in msgs) else ""
+
+    def rank(m: dict) -> int:
+        if m.get("pending") and m.get("pending_in", ident) == ident:
+            return 0
+        return 1 if m.get("urgent") else 2
+    return sorted((m for m in msgs if not only or rank(m) < 2), key=rank)
+
+
+def _deliver_outbox(key: str, role: str, pane: str, root: Path | None = None, cfg: dict | None = None,
+                    urgent: bool = False) -> int:
     """Type the waiting messages into `pane`, oldest first; clear the ones typed. Returns how many. Each
     typed message gets an audit line saying where it finally went (the `say` line only said "queued").
-    An unsent draft on the input line is never typed over: the messages wait, and the stall alarm tells the owner."""
+    An unsent draft on the input line is never typed over: the messages wait, and the stall alarm tells the owner.
+    Urgent ones go first; `urgent`: only those (the sending command's own tries)."""
     from agentrykit import home as H
     from agentrykit import projects as PJ
     from agentrykit import watcher as W
@@ -257,10 +340,10 @@ def _deliver_outbox(key: str, role: str, pane: str, root: Path | None = None, cf
         return 0
     with util.file_lock(box / ".lock"):
         msgs = [json.loads(x) for x in f.read_text().splitlines() if x.strip()]
-        sent = done = 0
-        for m in msgs:
+        sent, done = 0, []
+        for m in _urgent_first(msgs, pane, urgent):
             if not web.message_ok(key, role, m):         # claims the owner without the owner's signature
-                done += 1
+                done.append(m)
                 if audit:
                     audit({"at": _now().isoformat(timespec="seconds"), "by": str(m.get("by", "")),
                            "verb": "say-dropped", "args": [role, m.get("text", "")], "ticket": "",
@@ -268,7 +351,7 @@ def _deliver_outbox(key: str, role: str, pane: str, root: Path | None = None, cf
                            "after": {"delivered": "dropped", "why": "claims the owner, not signed"}})
                 continue
             if m.get("ticket") and root is not None and _is_done(root, m["ticket"]):
-                done += 1          # an answer about a ticket already done: its "Next: merge it" is stale
+                done.append(m)     # an answer about a ticket already done: its "Next: merge it" is stale
                 continue
             text = f"[{m.get('by', 'main')}] {m.get('text', '')}"
             if m.get("pending") and m.get("pending_in") and m["pending_in"] != W.pane_ident(pane):
@@ -289,13 +372,13 @@ def _deliver_outbox(key: str, role: str, pane: str, root: Path | None = None, cf
                 m["why"] = why
                 break
             sent += 1
-            done += 1
+            done.append(m)
             if audit:
                 audit({"at": _now().isoformat(timespec="seconds"),
                        "by": m.get("by", "main"), "verb": "say-delivered", "args": [role, m.get("text", "")],
                        "ticket": "", "before": {"delivered": "queued", "at": m.get("at", "")},
                        "after": {"delivered": "typed", "where": pane}})
-        rest = msgs[done:]
+        rest = [m for m in msgs if not any(m is d for d in done)]
         if rest:
             util.atomic_write(f, "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in rest))
         else:
@@ -312,7 +395,8 @@ def _stuck_alert(key: str, name: str, top: str, now: _dt.datetime, prev: dict | 
     queue never fails silently. Remembered by that message's "at" in the ticker state; empty: nothing to say."""
     from agentrykit import home as H
     from agentrykit import projects as PJ
-    waiting = [(role, m) for role, ms in PJ.outbox(key).items() for m in ms]
+    waiting = [(role, m) for role, ms in PJ.outbox(key).items() for m in ms
+               if cur.get("running") or not m.get("fyi")]      # a note to a closed project just waits
     if not waiting:
         return ""
     oldest = min(waiting, key=lambda rm: str(rm[1].get("at", "")))
@@ -573,7 +657,7 @@ def _tick(now: _dt.datetime | None = None, *, dry_run: bool = False) -> list[str
     snaps = [snapshot(p) for p in R.load()]
     usage = _usage(snaps, now)
     demands = [CAP.Demand(id=s["key"], priority=s["priority"], queued=s.get("queued", 0), running=s.get("workers", 0),
-                          paused=s["paused"], own_max_chats=s.get("max_chats", 16)) for s in snaps if not s.get("missing")]
+                          paused=s["paused"], own_max_chats=s.get("max_chats", 16), urgent=s.get("urgent", False)) for s in snaps if not s.get("missing")]
     slots = CAP.allot(demands, usage, home, now)
     for s in snaps:
         if not s.get("missing"):
@@ -614,7 +698,8 @@ def _tick(now: _dt.datetime | None = None, *, dry_run: bool = False) -> list[str
                 n = s["outbox"] if dry_run else _deliver_outbox(key, s["top_role"], pane, Path(s["root"]))
                 if n:
                     did.append(f"{s['name']}: typed {n} waiting message(s) into {s['top_name']}")
-            if is_idle(s, prev, now) and not s["outbox"]:
+            if is_idle(s, prev, now) and not s["outbox"] and not _due(
+                    _timers(s, prev, now, True), now + _dt.timedelta(minutes=TIMER_SOON_MIN)):
                 window = "" if dry_run else _window_of(pane)
                 if dry_run or (window and _send_exit(pane)):
                     did.append(f"{s['name']}: {s['top_name']} idle {s['idle_close_min']:g} min, sent /exit")
@@ -623,6 +708,13 @@ def _tick(now: _dt.datetime | None = None, *, dry_run: bool = False) -> list[str
                                    capture_output=True)   # the watcher must not bring it back in place
             cur["active_at"] = _iso(active_at(s, prev, now))
         else:
+            timers = _timers(s, prev, now, False)
+            for t in _due(timers, now):       # the chat's own timers never fire while it is closed
+                did.append(f"{s['name']}: {s['top_name']}'s own timer {t['id']} is due")
+                if not dry_run:
+                    _remind(s, t)
+                s["outbox"] += 1
+            cur["timers"] = [t for t in timers if t not in _due(timers, now)]
             why = should_start(s, slots.get(key, 0), prev)
             if why:
                 did.append(f"{s['name']}: start {s['top_name']} ({why})")
@@ -673,6 +765,11 @@ def _tick(now: _dt.datetime | None = None, *, dry_run: bool = False) -> list[str
             did += fullchat.tick(now)
         except Exception as e:  # noqa: BLE001 - say it, keep ticking
             did.append(f"worker chats with a full context: failed: {type(e).__name__}: {e}")
+        from agentrykit import offqueue           # heavy work beside the queue gets a small CPU share
+        try:
+            did += offqueue.tick()
+        except Exception as e:  # noqa: BLE001 - say it, keep ticking
+            did.append(f"heavy work outside the queue: failed: {type(e).__name__}: {e}")
         from agentrykit import loginguard as LG   # a login that ran out is said once, and once when it is back
         did += LG.tick(now.timestamp())
         from agentrykit import signins as SI   # 30 min before a web sign-in expires, one DM to refresh it
@@ -691,6 +788,11 @@ def _tick(now: _dt.datetime | None = None, *, dry_run: bool = False) -> list[str
         from agentrykit import digest as DG
         if DG.due(now):
             did.append(f"wrote the morning digest: {DG.build(now)[0]}")
+            from agentrykit import home as H
+            from agentrykit import worktime as WT
+            WT.prune()
+            if lines := WT.report((now - _dt.timedelta(days=1)).date()):
+                H.say("Where the time went yesterday:\n" + "\n".join(lines), "ak")
     except Exception as e:  # noqa: BLE001 - say it, keep ticking
         did.append(f"digest failed: {type(e).__name__}: {e}")
     try:            # weekly_cap 0 runs the week out; at weekly_stop_pct the main chat hears it once per reset

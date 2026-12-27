@@ -220,6 +220,66 @@ class TopReviveTmuxTest(unittest.TestCase):
         pw = int(L.tmux("display-message", "-p", "-t", p["pane_id"], "#{pane_width}"))
         self.assertGreaterEqual(pw, w - C.BOARD_W - 2)              # chat ~109 of 134, board 24
 
+    # the pane under the board
+    def lower(self):
+        return next(q for q in self.layout() if C._is_lower(q["pane_start_command"]))
+
+    def sizes(self, w, h):
+        """{"chat" | "board" | "lower": (columns, rows)} of the home tab in a window of w x h."""
+        win = self.layout()
+        L.tmux("resize-window", "-t", win[0]["window_id"], "-x", str(w), "-y", str(h))
+        out = {}
+        for q in win:
+            cmd = q["pane_start_command"]
+            k = "board" if BOARD in cmd else "lower" if C._is_lower(cmd) else "chat"
+            out[k] = tuple(int(x) for x in L.tmux("display-message", "-p", "-t", q["pane_id"], "#{pane_width} #{pane_height}").split())
+        return out
+
+    def assert_right_side(self):
+        for (w, h), (side, rows) in {(190, 51): (37, 16), (134, 36): (24, 10), (134, 51): (24, 18), (190, 36): (37, 10)}.items():
+            self.wait_for(lambda: (s := self.sizes(w, h))["board"][0] == side and s["lower"] == (side, rows) and s["chat"][0] == w - side - 1)
+
+    def test_the_meter_stands_under_the_board_at_every_size(self):
+        C.up(self.root, self.c)
+        self.wait_chat_started()
+        self.assertIn(" ".join(C.METER), self.lower()["pane_start_command"])
+        self.assert_right_side()
+
+    def old_box(self):
+        """The home tab as an older cockpit has it, with a shell drawing the box."""
+        C.up(self.root, self.c)
+        self.wait_chat_started()
+        low = self.lower()
+        L.tmux("respawn-pane", "-k", "-t", low["pane_id"], "sh", "-c", "printf 'New task › '; exec cat", " ".join(C.TASK_BOX))
+        self.wait_for(lambda: "New task" in L.tmux("capture-pane", "-p", "-t", low["pane_id"]))
+        return low["pane_id"]
+
+    def test_an_open_cockpits_task_box_becomes_the_meter_in_place(self):
+        box = self.old_box()
+        chat = self.chat()
+        self.assertTrue(any("under the board" in d for d in C.keep_top(self.root, self.c)))
+        self.assertEqual(self.lower()["pane_id"], box)
+        self.assertIn(" ".join(C.METER), self.lower()["pane_start_command"])
+        self.assertEqual(self.chat()["pane_pid"], chat["pane_pid"])      # the chat goes on
+        self.assert_right_side()
+        self.assertEqual(C.swap_box(self.root, self.c), [])
+
+    def test_a_meter_from_before_gets_the_rows_for_its_new_parts(self):
+        C.up(self.root, self.c)
+        self.wait_chat_started()
+        self.sizes(190, 51)
+        for old, want in ((14, 16), (20, 20)):               # 20: the owner dragged it
+            L.tmux("resize-pane", "-t", self.lower()["pane_id"], "-y", str(old))
+            C.swap_box(self.root, self.c)
+            self.assertEqual(L.tmux("display-message", "-p", "-t", self.lower()["pane_id"], "#{pane_height}").strip(), str(want))
+
+    def test_a_box_with_something_typed_in_it_waits(self):
+        box = self.old_box()
+        L.tmux("send-keys", "-t", box, "-l", "half a task")
+        self.wait_for(lambda: "half a task" in L.tmux("capture-pane", "-p", "-t", box))
+        self.assertEqual(C.swap_box(self.root, self.c), [])
+        self.assertIn(" ".join(C.TASK_BOX), self.lower()["pane_start_command"])
+
     def test_launch_of_the_top_role_respawns_in_home_after_exit(self):
         # `ak launch assistant` after the chat pane is gone (exit, Ctrl+Z gone wrong) never opens a tab
         C.up(self.root, self.c)

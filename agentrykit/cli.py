@@ -13,26 +13,37 @@ COMMAND_MODULES = [
     "agentrykit.config", "agentrykit.init_wizard", "agentrykit.detect", "agentrykit.profile", "agentrykit.doctor",
     "agentrykit.uninstall", "agentrykit.up",
     "agentrykit.board", "agentrykit.dispatch", "agentrykit.launch", "agentrykit.cockpit",
-    "agentrykit.merge", "agentrykit.slots", "agentrykit.worktree", "agentrykit.guard",
+    "agentrykit.merge", "agentrykit.slots", "agentrykit.cloud", "agentrykit.worktree", "agentrykit.guard",
     "agentrykit.watcher", "agentrykit.reap", "agentrykit.sweep", "agentrykit.tokens", "agentrykit.roles", "agentrykit.plugins", "agentrykit.do",
     "agentrykit.settings", "agentrykit.toolgrant", "agentrykit.selfupdate", "agentrykit.attach",
     "agentrykit.projects", "agentrykit.home", "agentrykit.trust", "agentrykit.answer", "agentrykit.stop",
     "agentrykit.akd", "agentrykit.strict_setup", "agentrykit.strict_push",
     "agentrykit.importers.board_json", "agentrykit.channel", "agentrykit.kit_import", "agentrykit.watchdogs", "agentrykit.logins",
-    "agentrykit.teamfile", "agentrykit.statustab", "agentrykit.firstrun",
+    "agentrykit.teamfile", "agentrykit.statustab", "agentrykit.load", "agentrykit.firstrun",
 ]
 
+# which module alone makes a command. `ak <command>` loads only that one: building every command's options took
+# 0.4 s of CPU for each call, and the watchers and hooks call `ak` all day. A command that is not here (`lead`, `import`,
+# a plugin's) loads everything. tests/test_cli.py holds this list against the whole parser.
+ONLY = {c: "agentrykit." + m for m, cmds in {
+    "config": "config", "doctor": "doctor", "up": "up down summary status", "dispatch": "dispatch",
+    "board": "board add list show set requeue take release", "launch": "launch retire pane-died", "cockpit": "cockpit",
+    "merge": "merge freeze", "slots": "slot", "cloud": "cloud", "worktree": "wt", "guard": "guard", "watcher": "watch",
+    "reap": "reap", "sweep": "sweep", "tokens": "tokens", "roles": "roles", "do": "do", "settings": "settings",
+    "attach": "attach", "projects": "projects", "home": "home", "answer": "answer review", "stop": "stop resume",
+    "channel": "channel", "watchdogs": "watchdog", "statustab": "usage statustab", "load": "load",
+}.items() for c in cmds.split()}
 
 # `ak --help` in groups: what a person runs, by task; the commands the chats run themselves on one line.
 HELP_GROUPS = [
-    ("Start and stop", ["init", "up", "down", "stop", "resume", "status", "summary", "home", "do"]),
+    ("Start and stop", ["init", "up", "down", "stop", "resume", "status", "summary", "load", "home", "do"]),
     ("Tickets", ["add", "list", "show", "set", "answer", "review", "requeue", "take", "release", "board", "attach",
                  "channel"]),
     ("Merge and review", ["merge", "freeze", "push-branch", "deploy", "wt", "tokens"]),
     ("Set up", ["setup", "config", "share", "settings", "profile", "lead", "projects", "roles", "rules", "plugin", "trust", "strict", "doctor", "detect",
                 "self-update", "uninstall", "akd", "import", "export"]),
 ]
-AGENT_COMMANDS = ["dispatch", "launch", "retire", "cockpit", "statustab", "usage", "slot", "guard", "watch", "watchdog", "reap", "sweep",
+AGENT_COMMANDS = ["dispatch", "launch", "retire", "cockpit", "statustab", "usage", "slot", "cloud", "guard", "watch", "watchdog", "reap", "sweep",
                   "tools", "pane-died"]
 
 
@@ -67,7 +78,8 @@ class _KitParser(argparse.ArgumentParser):
         return "\n".join(out) + "\n"
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(command: str = "") -> argparse.ArgumentParser:
+    """The whole command line, or only `command`'s part of it."""
     p = _KitParser(prog="ak", description="AgentryKit: a team of Claude Code agents on one repo.")
     p.add_argument("--version", action="version", version=f"agentrykit {__import__('agentrykit').__version__}")
     p.add_argument("--47", dest="mode47", action="store_true",
@@ -75,7 +87,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "terminal; always on: `ak config set launch.mode47 true`)")
     sub = p.add_subparsers(dest="command", metavar="<command>", parser_class=argparse.ArgumentParser)
     p._ak_sub = sub
-    for name in COMMAND_MODULES:
+    only = ONLY.get(command)
+    for name in [only] if only else COMMAND_MODULES:
         try:
             mod = importlib.import_module(name)
         except ModuleNotFoundError as e:
@@ -85,7 +98,8 @@ def build_parser() -> argparse.ArgumentParser:
         reg = getattr(mod, "register", None)
         if reg:
             reg(sub)
-    _plugin_commands(p, sub)
+    if not only:
+        _plugin_commands(p, sub)
     return p
 
 
@@ -124,7 +138,8 @@ def main(argv: list[str] | None = None) -> int:
     from agentrykit import term as _term
     if _term.needs_ascii() and not isinstance(sys.stdout, _term.AsciiOut):
         sys.stdout, sys.stderr = _term.AsciiOut(sys.stdout), _term.AsciiOut(sys.stderr)
-    p = build_parser()
+    words = sys.argv[1:] if argv is None else argv
+    p = build_parser(words[0] if words else "")
     args, extra = p.parse_known_args(argv)
     if extra:   # words after an option (`ak channel post --from x "text"`) go on the words list where allowed
         if getattr(args, "words_after_options", False) and not any(x.startswith("-") for x in extra):

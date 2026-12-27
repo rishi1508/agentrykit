@@ -107,7 +107,8 @@ class GateNiceTest(unittest.TestCase):
         if base >= 7:
             self.skipTest("the test runner is already at nice >= 7")
         t = threading.Thread(target=lambda: slots.run_in_slot(self.root, "heavy", "sleep 3", cfg=self.cfg))
-        with mock.patch.object(slots, "mem_available_gb", return_value=64.0):
+        # as inside a gate: elsewhere `ak slot run` starts its command at nice 19 already
+        with mock.patch.object(slots, "mem_available_gb", return_value=64.0), mock.patch.dict(os.environ, AK_GATE="1"):
             t.start()
             self.assertTrue(_until(lambda: any(h.get("pgid") for h in slots.holders(self.root, "heavy"))))
             pg = slots.holders(self.root, "heavy")[0]["pgid"]
