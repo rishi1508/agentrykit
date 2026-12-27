@@ -2,6 +2,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import time
 import unittest
 from unittest import mock
@@ -13,6 +14,7 @@ def proc(ppid, argv, cpu=0.0, start=10**15, env=""):
     return {"ppid": ppid, "argv": argv, "cpu": cpu, "start": start, "env": env}
 
 
+@unittest.skipUnless(sys.platform == "linux", "reads /proc and cgroups")
 class Panes(unittest.TestCase):
     """A machine of one pane: a chat (10) under its shell (9), and what the test puts beside it."""
     def setUp(self):

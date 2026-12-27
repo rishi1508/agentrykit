@@ -740,8 +740,9 @@ def _own_allot(key: str, now: _dt.datetime) -> int | None:
             if p.missing:
                 continue
             cfg = B.kit_config(p.root)
-            queued = len(B.board_for(p.root, cfg).queued())
-            demands.append(CAP.Demand(id=p.key, priority=p.priority, queued=queued, running=HT._workers(p.root, cfg),
+            waits = B.board_for(p.root, cfg).queued()
+            demands.append(CAP.Demand(id=p.key, priority=p.priority, queued=len(waits), running=HT._workers(p.root, cfg),
+                                      urgent=any(t.get("priority") in ("P0", "P1") for t in waits),
                                       paused=p.paused, own_max_chats=int(cfg.get("limits", {}).get("max_chats", 16) or 16)))
             rows.append({"key": p.key, "priority": p.priority, "root": str(p.root)})
         return CAP.allot(demands, HT._usage(rows, now), R.home(), now).get(key)

@@ -562,9 +562,13 @@ def own_share(cmd: list[str] | str) -> list[str] | None:
     exe = shutil.which("systemd-run")
     if not exe or os.environ.get("AGENTRYKIT_NO_SCOPE"):
         return None
-    head = [exe, "--user", "--scope", "--quiet", "--collect", "-p", f"CPUWeight={OWN_WEIGHT}", "-p", f"IOWeight={OWN_WEIGHT}"]
+    base = [exe, "--user", "--scope", "--quiet", "--collect", "-p", f"CPUWeight={OWN_WEIGHT}", "-p", f"IOWeight={OWN_WEIGHT}"]
     try:
-        if subprocess.run([*head, "true"], capture_output=True, timeout=5).returncode:
+        # newer systemd puts its own values for $NAME and $$ into the command unless told not to; before 254 no such option
+        for head in ([*base, "--expand-environment=no"], base):
+            if not subprocess.run([*head, "true"], capture_output=True, timeout=5).returncode:
+                break
+        else:
             return None
     except (OSError, subprocess.SubprocessError):
         return None

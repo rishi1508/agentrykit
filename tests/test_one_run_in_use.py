@@ -47,8 +47,10 @@ class InUse(_Lane):
 
     def test_the_two_that_go_when_he_comes_back_are_not_stopped_and_the_next_waits_in_order(self):
         self.idle = 901.0
-        ts = [self.spawn(self.job, r, n, 6) for r, n in ((self.a, "x"), (self.b, "y"))]
-        self.assertTrue(until(lambda: len(self.lines()) == 2))
+        ts = []
+        for r, n in ((self.a, "x"), (self.b, "y")):     # one after the other: the two repos of a test share a state folder
+            ts.append(self.spawn(self.job, r, n, 6))
+            self.assertTrue(until(lambda: f"+{n}" in self.lines()))
         self.idle = 1.0
         for n in ("p", "q"):
             ts.append(self.spawn(self.job, self.a, n, 0.2))
@@ -67,7 +69,7 @@ def test_a_slots_command_runs_at_nice_19(tmp_path, monkeypatch):
     from c_helpers import TempRepo
     r = TempRepo()
     try:
-        slots.run_in_slot(r.root, "browser", f"sleep 0.5; nice > {tmp_path}/n", cfg={})
+        slots.run_in_slot(r.root, "browser", f"sleep 0.5; ps -o nice= -p $$ > {tmp_path}/n", cfg={})
         assert (tmp_path / "n").read_text().strip() == "19"
     finally:
         r.cleanup()

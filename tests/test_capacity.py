@@ -177,6 +177,16 @@ class UsageChainTest(unittest.TestCase):
         past = (NOW - dt.timedelta(hours=1)).isoformat()
         self.assertIsNone(CAP.usage(self.root, cfg(), NOW, limited={"": past}))
 
+    def test_an_urgent_ticket_gets_a_chat_though_the_paced_budget_is_full(self):
+        paced = CAP.Usage((CAP.Window("five_hour", 31.0, (NOW + dt.timedelta(hours=4)).isoformat(), 33.0),))
+        home = {"max_chats": 17, "pace_target_pct": 100}
+        self.assertLess(CAP.machine_slots(paced, home, NOW), 11)
+        busy = [CAP.Demand("a", queued=7, running=8), CAP.Demand("b", running=3)]
+        one = lambda u=paced, h=home, b=busy, **k: CAP.allot([*b, CAP.Demand("c", queued=2, **k)], u, h, NOW)["c"]  # noqa: E731
+        self.assertEqual((one(urgent=True), one(), one(urgent=True, paused=True)), (1, 0, 0))
+        self.assertEqual(one(urgent=True, h={**home, "max_chats": 11}), 0)
+        self.assertEqual(one(CAP.Usage((CAP.Window("five_hour", 100.0),)), urgent=True), 0)
+
     def test_window_tokens_validation(self):
         errs, warns = C.validate(cfg(capacity={"window_tokens": {"5h": 0, "1d": 5}}))
         self.assertIn("capacity.window_tokens.5h: expected a positive whole number of tokens", errs)

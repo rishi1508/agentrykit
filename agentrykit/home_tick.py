@@ -184,12 +184,14 @@ def snapshot(p: R.Project) -> dict:
     board_at = max((n.get("at", "") for t in tickets for n in t.get("notes") or [] if n.get("by") == top_name),
                    default="")
     snap.update(counts)
+    snap["urgent"] = any(t.get("priority") in ("P0", "P1") for t in waits)
     from agentrykit import up as UP
     pane = W.lead_pane(cfg) if C.lead_enabled(cfg) else None
     closed = None if pane else UP.closed_at(B.kit_state_dir(p.root, cfg))
     new = {t["id"] for t in tickets if closed is None or B.parse_time(t["updated"]) > closed}
     if closed is not None:      # closed with `ak down`: only what came after it counts, and holds a slot
         snap["queued"] = sum(t["id"] in new for t in waits)
+        snap["urgent"] = any(t.get("priority") in ("P0", "P1") for t in waits if t["id"] in new)
     from agentrykit import budget
     cost = budget.today(p.root, cfg, B.kit_state_dir(p.root, cfg))
     waiting = PJ.outbox(p.key).get(top, [])
@@ -655,7 +657,7 @@ def _tick(now: _dt.datetime | None = None, *, dry_run: bool = False) -> list[str
     snaps = [snapshot(p) for p in R.load()]
     usage = _usage(snaps, now)
     demands = [CAP.Demand(id=s["key"], priority=s["priority"], queued=s.get("queued", 0), running=s.get("workers", 0),
-                          paused=s["paused"], own_max_chats=s.get("max_chats", 16)) for s in snaps if not s.get("missing")]
+                          paused=s["paused"], own_max_chats=s.get("max_chats", 16), urgent=s.get("urgent", False)) for s in snaps if not s.get("missing")]
     slots = CAP.allot(demands, usage, home, now)
     for s in snaps:
         if not s.get("missing"):

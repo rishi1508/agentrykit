@@ -344,6 +344,7 @@ def runner(tmp_path, steps, report="", files=None, sha=None):
 JUNIT = '<testsuite><testcase classname="t.a" name="ok"/><testcase classname="t.b" name="bad">%s</testcase></testsuite>'
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the cloud machines are Linux")
 def test_the_runner_green_red_missing_report_and_wrong_package(tmp_path):
     def go(n, *a, **kw):
         d = tmp_path / n

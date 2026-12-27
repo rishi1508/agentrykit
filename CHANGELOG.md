@@ -25,6 +25,8 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
 - Open panes take new code by themselves when nobody is using them.
 - Pages that chats open in the Ardia browser no longer come to the front of your window.
 - A project closed on purpose stays closed until something new comes in.
+- A project with an urgent ticket and no running chat gets one, also when the 5-hour budget is shared out already.
+- Queued commands keep their `$$` and `$NAME` with newer versions of systemd.
 
 ## [0.2.0] - 2026-12-23
 
