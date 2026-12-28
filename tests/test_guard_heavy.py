@@ -150,6 +150,52 @@ class HeavyTest(unittest.TestCase):
                 os.environ[k] = v
         self.r.cleanup()
 
+    def test_a_list_of_files_from_a_command_is_not_one_file(self):
+        """87 test files ran directly, as `vitest run $(grep -rl ...)` counted as one."""
+        p = {"heavy_queue": True, "role": "developer", "heavy_words": guard.HEAVY_WORDS}
+        why = lambda c: guard.heavy_why(c, str(self.root), p)  # noqa: E731
+        self.assertTrue(why("npx vitest run $(grep -rlE 'a|b' tests) tests/a.test.ts --maxWorkers=2 | tail"))
+        self.assertTrue(why("npx vitest run `git diff --name-only`"))
+        self.assertIsNone(why('npx vitest run "$(pwd)/tests/a.test.ts"'))
+        self.assertIsNone(why("npx vitest run tests/a.test.ts --outputFile $(mktemp)"))
+
+    def test_type_checks_builds_and_the_projects_own_line(self):
+        p = {"heavy_queue": True, "role": "developer", "heavy_words": [*guard.HEAVY_WORDS, "tsc", "vite"]}
+        why = lambda c: guard.heavy_why(c, str(self.root), p)  # noqa: E731
+        for c in ("npx tsc -b", "npx tsc --noEmit -p tsconfig.app.json", "flock /tmp/x.lock npx tsc -b | tail -5",
+                  "flock -w 60 l -c 'npx tsc -b'", "nice -n 19 npx tsc", "npx vite build", "npx vite build --mode production"):
+            self.assertIn("ak slot run -- ", why(c) or "", c)
+        for c in ("npx tsc --version", "npx tsc --noEmit src/a.ts", "npx vite", "npx vite preview", "ls tsc",
+                  "bash qa/one-check.sh T-1 -- npx tsc -b"):
+            self.assertIsNone(why(c), c)
+        self.assertIn("Name up to 5", why("npx tsc -b"))
+        p["heavy_hint"] = "bash qa/short-turn.sh T-n -- <command>"
+        self.assertTrue(why("npx tsc -b").endswith("own way: bash qa/short-turn.sh T-n -- <command>"))
+        self.assertNotIn("Name up to", why("npx tsc -b"))
+        self.r.write_config('[guard]\nheavy_hint = "x y"\n')
+        self.assertEqual(guard.load_policy(self.root)["heavy_hint"], "x y")
+
+    def test_the_projects_own_pause(self):
+        """While guard.pause_file exists, a few named files are refused too."""
+        self.r.write_config('[guard]\nheavy_words = ["vitest", "tsc", "blender", "hair.py"]\npause_file = "qa/HOLD"\n')
+        why = lambda c: guard.heavy_why(c, str(self.root), guard.load_policy(self.root))  # noqa: E731
+        few = ("npx vitest run tests/a.test.ts", "npx tsc --noEmit src/a.ts", "python3 scripts/hair.py a.png b.png")
+        always = ("blender -b x.blend -P a.py", "npx vitest run")
+        free = ("npx vitest --version", "python3 scripts/other.py", "blender --version", "ls hair.py",
+                "bash qa/short-turn.sh T-1 -- npx vitest run tests/a.test.ts", "ak slot run -- npx vitest run")
+        for c in few + free:
+            self.assertIsNone(why(c), c)
+        for c in always:
+            self.assertNotIn("a pause is on", why(c), c)
+        (self.root / "qa").mkdir()
+        (self.root / "qa" / "HOLD").write_text("until 18:20")
+        for c in few + always:
+            self.assertIn("a pause is on", why(c) or "", c)
+            self.assertNotIn("Name up to", why(c), c)
+        for c in free:
+            self.assertIsNone(why(c), c)
+        self.assertIsNone(why('AK_HEAVY_OK="release" npx vitest run tests/a.test.ts'))
+
     def package(self, d, **scripts):
         p = self.root / d
         p.mkdir(parents=True, exist_ok=True)

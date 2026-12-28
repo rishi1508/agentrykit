@@ -143,7 +143,9 @@ Heavy runs go through the queue, in every mode and for every chat: a command tha
 A release is never held up: `gradle` release builds (`assembleRelease`, `bundleRelease`) pass, and
 `AK_HEAVY_OK="why"` in front of any command lets it through and logs it (`guard.heavy_ok` in `state/events.jsonl`:
 command, chat, ticket, reason). An empty reason does not count.
-`guard.heavy_queue = false` turns it off; `guard.heavy_words` is the list of programs.
+`guard.heavy_queue = false` turns it off; `guard.heavy_words` is the list of programs (add `tsc` and `vite` for type
+checks and builds), `guard.heavy_hint` your project's own command to name in the refusal,
+`guard.pause_file` a file that, while it exists, stops runs of a few named files too.
 
 Apart from that, in 47 mode the assistant or lead chat has no kit blocker at all (whoever sets that permission mode
 accepts the risk): every owner verb runs for it, `ak answer`, `ak review --approve`,

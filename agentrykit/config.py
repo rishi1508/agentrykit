@@ -366,7 +366,9 @@ SCHEMA: dict[str, Field] = {
                                    "is blocked: it can destroy merged work on a shared branch"),
     "guard.lead_releases": Field("bool", False, "A worker chat (any role but guard.trusted_roles and the main chat) may push only main and may not start, retry, play or cancel CI pipelines or jobs (glab, gh, the GitLab/GitHub API, CI connector tools), even in 47 mode; each attempt is logged (guard.release_blocked) and told to the top chat. For projects whose rules keep releases for the lead"),
     "guard.heavy_queue": Field("bool", True, "Refuse a heavy test or build run (guard.heavy_words) that a chat starts outside ak slot run, with the corrected line to copy, even in 47 mode. A few named test files, --help/--list and jobs already inside a slot or the gate pass"),
-    "guard.heavy_words": Field("list", ["vitest", "gradle", "playwright", "pytest"], "The programs guard.heavy_queue counts as heavy, also through npm/pnpm/yarn scripts, npx and python -m; another name (e.g. \"jest\") is heavy unless it names a few test files"),
+    "guard.heavy_words": Field("list", ["vitest", "gradle", "playwright", "pytest"], "The programs guard.heavy_queue counts as heavy, also through npm/pnpm/yarn scripts, npx and python -m; another name (e.g. \"jest\") is heavy unless it names a few test files. \"vite\" means vite build only; \"tsc\" any check of a whole project; \"blender\" a run with -b; a script of your own goes by its file name (\"render.py\")"),
+    "guard.pause_file": Field("str", "", "While this file exists (path from the project's folder), guard.heavy_queue also refuses heavy runs that name only a few files: the project's own pause"),
+    "guard.heavy_hint": Field("str", "", "The command chats of this project use for a heavy run, e.g. your own wrapper round ak slot run; guard.heavy_queue's refusal then names it instead of the corrected line"),
     "guard.extra_allow_paths": Field("list", [], "Extra folders a chat may write to outside its worktree (a leading ~ is expanded)"),
     # [channel]
     "channel.enabled": Field("bool", False, "Team message log with @mentions (ak channel, the cockpit's m key): "
