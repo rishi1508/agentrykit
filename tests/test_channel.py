@@ -225,10 +225,10 @@ class LeadWake(Base):
         self.typed: list[tuple[str, str]] = []
         self.ok = True
         self.lead_pane = "%9"
-        for target, fn in ((W, "lead_role_pane"), (W, "_send_tmux"), (W, "lead_pane")):
+        for target, fn in ((W, "lead_role_pane"), (W, "type_message"), (W, "lead_pane")):
             p = mock.patch.object(target, fn, {
                 "lead_role_pane": lambda cfg: self.lead_pane,
-                "_send_tmux": lambda pane, text, **k: self.ok and not self.typed.append((pane, text)),
+                "type_message": lambda pane, text, **k: "" if self.ok and not self.typed.append((pane, text)) else "busy",
                 "lead_pane": lambda cfg: "%1"}[fn])
             p.start()
             self.addCleanup(p.stop)

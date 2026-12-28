@@ -276,6 +276,8 @@ def load_policy(root: Path | None) -> dict:
         "force_push_refs": [str(x) for x in fpr] if isinstance(fpr := guard.get("force_push_refs"), list) else [],
         "lead_releases": bool(guard.get("lead_releases")),
         "heavy_queue": bool(guard.get("heavy_queue", True)),
+        "pause_file": str(root / os.path.expanduser(str(guard["pause_file"]))) if root and guard.get("pause_file") else "",
+        "heavy_hint": str(guard.get("heavy_hint") or ""),
         "heavy_words": [str(x) for x in hw] if isinstance(hw := guard.get("heavy_words"), list) else HEAVY_WORDS,
         **plugin_policy(root),
     }
@@ -2126,6 +2128,7 @@ def alert_release_attempt(event: dict, why: str) -> None:
 # release: gradle's release builds pass, and AK_HEAVY_OK="why" in front of any command lets it through, logged.
 HEAVY_RAIL = "heavy test and build runs go through the queue (guard.heavy_queue)"
 HEAVY_WORDS = ["vitest", "gradle", "playwright", "pytest"]       # guard.heavy_words' default (config.py has it too)
+_PAUSED = "\0paused"       # among the words while guard.pause_file exists: a few named files are too many as well
 HEAVY_FILES = 5                                                  # up to this many named test files run directly
 _PKG_TOOLS = {"npm", "pnpm", "yarn", "bun"}
 _HEAVY_LIGHT = {"--version", "--help", "-h", "--list", "--collect-only", "--co", "--fixtures", "--markers"}
@@ -2163,7 +2166,7 @@ def _heavy_python(args: list[str]) -> list[str]:
 
 
 def _heavy_files(args: list[str], cwd: str | None, fed: bool) -> bool:
-    """True unless `args` name a few test files: no file, a folder, a ** glob, too many, or names from xargs."""
+    """True unless `args` name a few test files: no file, a folder, a ** glob, too many, or names from xargs or $(...)."""
     if fed:
         return True
     n = i = 0
@@ -2175,7 +2178,7 @@ def _heavy_files(args: list[str], cwd: str | None, fed: bool) -> bool:
             continue
         a = re.sub(r"(:\d+)+$", "", a.split("::", 1)[0])
         path = os.path.join(cwd or "", os.path.expanduser(a))
-        if a.endswith("/") or "**" in a or (cwd and os.path.isdir(path)):
+        if a == _SUB or a.endswith("/") or "**" in a or (cwd and os.path.isdir(path)):
             return True
         if any(c in a for c in "*?[") and cwd:
             hits = globmod.glob(path)
@@ -2280,6 +2283,9 @@ def _heavy_word(argv: list[str], cwd: str | None, words: list[str], depth: int, 
     if name not in words:
         if re.fullmatch(r"python[\d.]*", name):
             return again(_heavy_python(args))
+        if name == "flock":             # flock [options] <lock> command | -c "command": a lock is not the queue
+            rest = _skip_opts(args, {"-w", "--timeout", "-E", "--conflict-exit-code"})[1:]
+            return again(["sh", *rest] if rest[:1] in (["-c"], ["--command"]) else rest)
         if name == "coverage" and args[:1] == ["run"]:
             return again(_heavy_python(args[1:]))
         if name in ("node", "npx", "bunx", "uvx"):
@@ -2300,6 +2306,14 @@ def _heavy_word(argv: list[str], cwd: str | None, words: list[str], depth: int, 
         return name if not light and any(_GRADLE_TASK.match(t) for t in tasks) else None
     if name == "pytest" and "-V" in args or name == "vitest" and "-v" in args:
         return None
+    if name == "blender":           # drawing without a window
+        return name if {"-b", "--background"} & set(args) else None
+    if name == "vite":              # its dev server and preview are no build, and would keep a slot for hours
+        return name if args[:1] == ["build"] else None
+    if name == "tsc":               # a tsconfig is a whole project; only source files named by hand are a few files
+        few = [a for a in args if re.search(r"\.[cm]?tsx?$", a)]
+        return None if {"-v", "--init", "--showConfig", "--all"} & set(args) \
+            or 0 < len(few) <= HEAVY_FILES and _PAUSED not in words else name
     if name == "playwright":
         if args[:1] != ["test"]:
             return None
@@ -2310,7 +2324,7 @@ def _heavy_word(argv: list[str], cwd: str | None, words: list[str], depth: int, 
         if args[:1] in (["related"], ["watch"], ["dev"]) or {"--watch", "-w"} & set(args):
             return name
         args = args[1:] if args[:1] in (["run"], ["bench"]) else args
-    return name if _heavy_files(args, cwd, fed) else None
+    return name if _PAUSED in words or _heavy_files(args, cwd, fed) else None
 
 
 def _heavy_runs(cmd: str, cwd: str | None, words: list[str], depth: int = 0) -> tuple[list[tuple], bool]:
@@ -2405,17 +2419,21 @@ def heavy_why(cmd: str, cwd: str, policy: dict, ok: bool = True) -> str | None:
             or os.environ.get("AK_SLOT_KIND") or os.environ.get("AK_GATE") \
             or not any(w in cmd for w in (*words, "npm", "yarn", "bun", "py.test")):
         return None
+    pause = policy.get("pause_file") or ""
+    pause = pause if pause and os.path.exists(pause) else ""
     try:
-        runs, kit = _heavy_runs(cmd, cwd, words)
+        runs, kit = _heavy_runs(cmd, cwd, [*words, _PAUSED] if pause else words)
         line = _heavy_line(cmd, runs, kit) if runs else ""
     except Exception:  # noqa: BLE001 - a queue rule must never block what it cannot read; the other rules still do
         return None
     if not runs or ok and _heavy_ok(cmd):
         return None
-    return (f"{HEAVY_RAIL}: this starts {' and '.join(dict.fromkeys(w for _, _, w in runs))} on its own, beside the "
-            f"queued jobs, and can use up the machine's memory. Name up to {HEAVY_FILES} test files to run them "
-            f"directly. If it cannot wait (a release step), put AK_HEAVY_OK=\"why\" in front of your command: it runs "
-            f"and the reason is logged. Otherwise copy this line:\n{line}")
+    return (f"{HEAVY_RAIL}{f'; a pause is on now ({pause}): nothing heavy starts directly' if pause else ''}: this starts {' and '.join(dict.fromkeys(w for _, _, w in runs))} on its own, beside the "
+            f"queued jobs, and can use up the machine's memory. "
+            + ("" if pause or policy.get("heavy_hint") else f"Name up to {HEAVY_FILES} test files to run them directly. ") +
+            f"If it cannot wait (a release step), put AK_HEAVY_OK=\"why\" in front of your command: it runs "
+            f"and the reason is logged. Otherwise "
+            + (f"use this project's own way: {policy['heavy_hint']}" if policy.get("heavy_hint") else f"copy this line:\n{line}"))
 
 
 def decide(event: dict, policy: dict | None = None) -> str | None:

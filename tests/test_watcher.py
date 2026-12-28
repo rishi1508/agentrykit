@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -322,7 +323,7 @@ class TestStaleAndRepeats(Base):
         q.write_text(json.dumps({"texts": ["- stale thing"], "at": [old]}))
         self.cfg["lead"]["notify"] = "tmux"
         self.cfg["lead"]["tmux_target"] = "nosuch:0"
-        with mock.patch.object(W, "_send_tmux", return_value=True) as send:
+        with mock.patch.object(W, "type_message", return_value="") as send:
             self.assertEqual(W._try_queue(self.root, self.cfg, "- fresh thing"), "")
         self.assertEqual(send.call_args[0][1], "- fresh thing")
 
@@ -576,6 +577,59 @@ class TestDelivery(Base):
         with p:
             self.assertEqual(W.type_message("%1", line), "")
         self.assertEqual(sent.st["submitted"], [line])
+
+    @staticmethod
+    def under_a_panel(draft, rows=4, width=60):
+        """A document panel open above the box; what the pane has no room for (the box's end) is not drawn."""
+        panel = "\u256d" + "\u2500" * 40 + "\u256e\n\u2502  Plan for tonight\n\u2502  clear the prompt to comment\n\u2570" + "\u2500" * 40 + "\u256f\n\n"
+        if len(draft) <= width:
+            return panel + idle(draft).split("\n\n", 1)[-1]
+        text = [draft[i:i + width] for i in range(0, len(draft), width)]
+        up = max(0, len(text) - rows - 1)
+        top = "\u2500" * 3 + (f" \u2191 {up} more " if up else "\u2500") + "\u2500" * 40
+        shown = [("  " if up or i else "\u276f\u00a0") + x for i, x in enumerate(text[up:up + rows])]
+        return panel + "\n".join([top, *shown])
+
+    def test_a_box_whose_lower_edge_is_off_the_pane_is_not_read_as_empty(self):
+        """It was: 110 messages piled up in one chat's box in 90 minutes, each noted as delivered."""
+        short, tall = ("[ak] " + " ".join(f"word{i}" for i in range(n)) for n in (40, 400))
+        for msg in (short, tall):
+            draft = W.read_screen(self.under_a_panel(msg))["draft"]
+            self.assertTrue(draft.endswith("\u2026"), draft)
+            self.assertEqual(draft.startswith("\u2026"), msg is tall)
+            self.assertTrue(W._is_ours(draft, msg))
+            self.assertFalse(W._is_ours(draft, "[ak] another message that is long enough to matter"))
+            p, sent = self.tmux(self.under_a_panel)
+            with p:
+                self.assertEqual(W.type_message("%1", msg), "")
+            self.assertEqual(sent.st["submitted"], [msg])
+            p, sent = self.tmux(self.under_a_panel, lost=99)
+            with p:
+                self.assertEqual(W.type_message("%1", msg), W.LEFT)
+                self.assertEqual(W.type_message("%1", msg, pending=True), W.LEFT, "never taken for sent by hand")
+                self.assertIn("draft", W.type_message("%1", "[ak] other"))
+                sent.lost = 0
+                self.assertEqual(W.type_message("%1", msg, pending=True), "")
+            self.assertEqual([k for k in sent if k[0] == "-l"], [["-l", msg]])
+        self.assertEqual(W.read_screen(self.under_a_panel(""))["draft"], "")
+        titled = "\u2500\u2500 a long chat title (Branch) \u2500"
+        self.assertEqual(W.read_screen(f"{titled}\n\u276f\u00a0my own\n  words")["draft"], "my own words\u2026")
+        rule = "\u2500" * 40
+        self.assertIsNone(W.read_screen(f"{rule}\n\n{rule}\n\u276f 1. Yes\n  2. No")["draft"])
+
+    def test_the_watchers_own_queue_never_pastes_twice(self):
+        """What an earlier pass left on the line gets its Enter first; a newer notice goes in after it."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(W, "watch_dir", lambda _r: Path(d)), \
+                mock.patch.object(W, "_tmux_target", lambda _c: "%1"), mock.patch.object(W, "pane_ident", lambda _p: "%1 7"):
+            p, sent = self.tmux(self.under_a_panel, lost=99)
+            with p:
+                self.assertTrue(W._try_queue(Path(d), {}, "[ak] first"))
+                self.assertTrue(W._try_queue(Path(d), {}, "[ak] second"))
+                self.assertTrue(W._try_queue(Path(d), {}, None))
+                sent.lost = 0
+                self.assertEqual(W._try_queue(Path(d), {}, None), "")
+            self.assertEqual(sent.st["submitted"], ["[ak] first", "[ak] second"])
+            self.assertFalse((Path(d) / "queued.json").exists())
 
     def test_a_wrapped_line_starting_with_a_quote_mark_keeps_it(self):
         """Only the box's first line carries the prompt; a wrapped line of the text may begin with ">"."""

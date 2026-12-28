@@ -123,7 +123,8 @@ class RealTest(unittest.TestCase):
         p = subprocess.Popen(["sleep", "30"], start_new_session=True)
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
-        self.assertTrue(O._nice([p.pid]))
+        self.assertEqual(O._nice([p.pid]), os.nice(0) < O.NICE)      # a night run is at nice 19 already
+        self.assertEqual(os.getpriority(os.PRIO_PROCESS, p.pid), O.NICE)
         self.assertFalse(O._nice([p.pid]), "once is enough")
         self.assertTrue(O._move([p.pid, 999999999]))
         end = time.monotonic() + 5

@@ -26,6 +26,9 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
 - Pages that chats open in the Ardia browser no longer come to the front of your window.
 - A project closed on purpose stays closed until something new comes in.
 - A project with an urgent ticket and no running chat gets one, also when the 5-hour budget is shared out already.
+- Messages reach a chat that has a document panel open above its input line; none is typed twice.
+- The guard also sees whole-project type checks and builds, test lists made by another command, and heavy scripts you name
+  in the settings. A project can put its own command in the refusal, and pause its heavy runs with a file.
 - Queued commands keep their `$$` and `$NAME` with newer versions of systemd.
 
 ## [0.2.0] - 2026-12-23

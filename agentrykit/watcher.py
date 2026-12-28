@@ -468,6 +468,7 @@ _RULE = re.compile(r"^[╭╰]?(?:[─━]* ?[^─━\s][^─━]{0,79} )?[─�
 # a title wider than the pane is cut with "…" and leaves no dashes before it, only " ─" after (%9, 55 columns).
 _TITLED = re.compile(r"^(?:[─━]+ [^─━]{1,300} ?[─━]*|[^─━]{1,300} [─━]+)$")
 _SCROLLED = re.compile(r"↑ \d+ more")                            # a tall input box shows only its end
+_MENU = re.compile(r"❯ \d+\. ")
 _SPINNER = re.compile(r"… \((?:\d+[hms] ?)+ ·")                  # "✶ Working… (2m 16s · ↓ 9.7k tokens)"
 
 
@@ -503,17 +504,27 @@ def _typed_cells(line: str) -> str:
 
 def read_screen(screen: str) -> dict:
     """What a chat's screen (`capture-pane -e`) shows. "draft": the unsent text on its input line ("" = empty,
-    None = no input line on screen, e.g. a dialog or not a chat; "…" first: the box shows only its end); "busy": a
-    turn is running."""
+    None = no input line on screen, e.g. a dialog or not a chat; "…" first: the box shows only its end; "…" last: the
+    pane ends before the box does); "busy": a turn is running."""
     lines = screen.rstrip("\n").split("\n")
     plain = [_SGR.sub("", x).strip() for x in lines]
     # a scrolled box's first shown line is wrapped text, not the prompt ("↑ 5 more  <title…> ─", 55x23)
     rules = [i for i, x in enumerate(plain) if _RULE.match(x)
              or (_TITLED.match(x) and (_SCROLLED.search(x)
                                        or i + 1 < len(plain) and plain[i + 1].replace("\xa0", " ").startswith(("❯", ">"))))]
-    if len(rules) < 2:
+    # a document panel above the box leaves it no room: its lower rule is off the pane and the last rule is its
+    # upper one. Read as a box of its own, the gap above it looked empty, and each pass pasted a message on top.
+    last = rules[-1] if rules else 0
+    # Its rows are the prompt and indented text; a menu's "❯ 1. Yes" there is a dialog, never an input line.
+    last = rules[-1] if rules else len(lines)
+    under = [_SGR.sub("", x).replace("\xa0", " ") for x in lines[last + 1:]]
+    cut = bool(under) and (bool(_SCROLLED.search(plain[last])) or under[0].startswith("❯")) \
+        and all(not x.strip() or x.startswith("  ") for x in under[1:])
+    if cut and _MENU.match(under[0]):
         return {"draft": None, "busy": False}
-    a, b = rules[-2], rules[-1]
+    if len(rules) < 2 and not cut:
+        return {"draft": None, "busy": False}
+    a, b = (last, len(lines)) if cut else (rules[-2], rules[-1])
     typed = []
     for x in lines[a + 1:b]:
         x = _typed_cells(x).replace("\xa0", " ").strip().strip("│").strip()
@@ -522,6 +533,8 @@ def read_screen(screen: str) -> dict:
     draft = " ".join(t for t in typed if t)
     if draft and _SCROLLED.search(plain[a]):
         draft = "\u2026" + draft
+    if draft and cut:
+        draft += "\u2026"
     return {"draft": draft, "busy": busy}
 
 
@@ -655,6 +668,9 @@ def _same(draft: str | None, line: str) -> bool:
     """The input line holds exactly `line`; a scrolled box ("…" first, see read_screen) shows the end of it."""
     if draft is None or not line:
         return False
+    if draft.endswith("\u2026") and _flat(draft) != _flat(line):        # the box's end is off the pane
+        part, whole = _flat(draft.strip("\u2026")), _flat(line)
+        return len(part) >= min(CHIP_TEXT_MIN, len(whole)) and (part in whole if draft.startswith("\u2026") else whole.startswith(part))
     if draft.startswith("\u2026"):
         end = _flat(draft[1:])
         return bool(end) and _flat(line).endswith(end)
@@ -807,15 +823,23 @@ def _try_queue(root: Path, cfg: dict, text: str | None) -> str:
         ats = (saved.get("at", []) + [stamp] * len(held))[:len(held)]      # no stamp (older file): its age starts now
         fresh = [(t, a) for t, a in zip(held, ats) if (now() - parse_ts(a)).total_seconds() <= STALE_NOTICE_S]
         entries = fresh + ([(text, stamp)] if text else [])      # a message that waited 12 h is stale: dropped
+        target = _tmux_target(cfg)
+        left = saved.get("left") or {}      # what an earlier pass pasted and could not send: Enter only, never a 2nd paste
+        if left and target and left.get("pane") == pane_ident(target):
+            if type_message(target, left["text"], cfg=cfg, pending=True):
+                _save_state(q, {"texts": [t for t, _ in entries][-50:], "at": [a for _, a in entries][-50:], "left": left})
+                return "not typed now"
+            entries = [e for e in entries if e[0] not in left["texts"]]
         texts = [t for t, _ in entries]
         if not texts:
             q.unlink(missing_ok=True)
             return ""
-        target = _tmux_target(cfg)
-        if target and _send_tmux(target, _merge(texts), cfg=cfg):
+        why = type_message(target, _merge(texts), cfg=cfg) if target else "no pane"
+        if not why:
             q.unlink(missing_ok=True)
             return ""
-        _save_state(q, {"texts": texts[-50:], "at": [a for _, a in entries][-50:]})
+        _save_state(q, {"texts": texts[-50:], "at": [a for _, a in entries][-50:],
+                        **({"left": {"text": _merge(texts), "texts": texts, "pane": pane_ident(target)}} if may_hold_ours(why) else {})})
         return "not typed now" if target else "no top chat pane"
 
 
