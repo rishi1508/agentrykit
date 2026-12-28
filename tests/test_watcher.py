@@ -614,7 +614,8 @@ class TestDelivery(Base):
         self.assertEqual(W.read_screen(self.under_a_panel(""))["draft"], "")
         titled = "\u2500\u2500 a long chat title (Branch) \u2500"
         self.assertEqual(W.read_screen(f"{titled}\n\u276f\u00a0my own\n  words")["draft"], "my own words\u2026")
-        self.assertIsNone(W.read_screen(f"{'\u2500' * 40}\n\n{'\u2500' * 40}\n\u276f 1. Yes\n  2. No")["draft"])
+        rule = "\u2500" * 40
+        self.assertIsNone(W.read_screen(f"{rule}\n\n{rule}\n\u276f 1. Yes\n  2. No")["draft"])
 
     def test_the_watchers_own_queue_never_pastes_twice(self):
         """What an earlier pass left on the line gets its Enter first; a newer notice goes in after it."""
