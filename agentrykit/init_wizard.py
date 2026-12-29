@@ -39,7 +39,7 @@ RULES_STARTER = """# Rules (read by number, never whole)
 3. Run `git diff --cached --stat` before every commit.
 4. Heavy work (tests, builds) only through `ak slot run -- <cmd>`.
 5. Never kill by pattern; kill only process ids you started.
-6. Delete only exact paths, after listing them.
+6. Delete only exact paths, after listing them: a literal path or `"${S:?}"/name`, never `$S/name` (that stops the chat on a question).
 7. Plan in hours, not days.
 8. Never push, tag, release or deploy unless the config names the command and the top chat (the assistant, or the lead) says so.
 9. Never ask the owner directly unless you are the top chat (the assistant, or the lead): block the ticket with your question and your default.

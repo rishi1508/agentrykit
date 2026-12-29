@@ -1073,7 +1073,8 @@ PANE_LOG = "panes.log"
 def note_pane_end(state: Path, kind: str, **fields) -> None:
     """One line in <state>/logs/panes.log: which worker chat ended, how, and on whose word. Dispatch quotes the
     last one in its "its chat is gone" note. Never raises: a log must not stop what it records."""
-    ev = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "kind": kind,
+    # the claim's clock: a bare strftime() reads a coarser one, up to some ms behind, so a retire could seem older than its claim
+    ev = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time())), "kind": kind,
           **{k: v for k, v in fields.items() if v not in ("", None, [])}}
     try:
         (state / "logs").mkdir(parents=True, exist_ok=True)

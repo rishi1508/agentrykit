@@ -130,10 +130,33 @@ class OneAtATime(Base):
             self.assertEqual(self.job(self.b, "y", wait_max=0.3), 125)
         self.assertEqual((self.lines(), slots.machine_status()["waiting"]), ([], []))
 
-    def test_browser_jobs_do_not_wait(self):
+    def browser(self, repo, cmd="true", **kw):
+        return slots.run_in_slot(repo.root, "browser", cmd, cfg=load_config(repo.root), **kw)
+
+    def test_browser_jobs_take_a_place_in_the_line(self):
         with slots.machine_gate("a: gate"):
-            self.assertEqual(slots.run_in_slot(self.b.root, "browser", "true", cfg=load_config(self.b.root),
+            self.assertEqual(self.browser(self.b, wait_max=0.3), 125)
+        self.spawn(self.browser, self.b, "sleep 2", label="T-5 walk", max_hold=3600)
+        self.assertTrue(until(lambda: [h["label"] for h in slots.machine_status()["holders"]] == ["b: T-5 walk"]))
+        self.assertEqual(self.job(self.a, "x", wait_max=0.3), 125)
+
+    def test_a_browser_job_inside_a_holders_command_does_not_wait_for_it(self):
+        with slots.machine_gate("b: gate"), mock.patch.dict(os.environ, slots.turn_env()):
+            self.assertEqual(self.browser(self.b, wait_max=2), 0)
+
+    def test_emulator_jobs_do_not_wait(self):
+        with slots.machine_gate("a: gate"):
+            self.assertEqual(slots.run_in_slot(self.b.root, "emulator", "true", cfg=load_config(self.b.root),
                                                wait_max=2), 0)
+
+    def test_over_goes_by_the_time_the_job_asked_for(self):
+        cfg = load_config(self.b.root)
+        st = lambda asked: "\n".join(slots.status_lines({"browser": {  # noqa: E731
+            "slots": 1, "waiting": [], "max_hold_min": 30, "holders": [{"slot": 0, "pid": 1, "held_sec": 4860, **asked}]}}))
+        self.assertIn("81m OVER", st({}))
+        self.assertNotIn("OVER", st({"max_hold": 480 * 60}))
+        self.spawn(slots.run_in_slot, self.b.root, "browser", "sleep 1", cfg=cfg, max_hold=480 * 60)
+        self.assertTrue(until(lambda: [h.get("max_hold") for h in slots.holders(self.b.root, "browser")] == [480 * 60]))
 
     def test_a_job_that_could_not_start_is_passed_over(self):
         real = slots._cannot_start
@@ -220,6 +243,72 @@ class Order(Base):
         self.assertEqual(self.order(*w), ["p0", "due", "p1", "check"])
         with mock.patch.object(slots, "AGED_SEC", 0):
             self.assertEqual(self.order(*w), ["p0", "check", "due", "p1"])
+
+
+class FairTurns(Base):
+    """P0 runs and a deadline of one project kept every other project out for an hour."""
+    old = ()        # waiters that were started with older code
+
+    def test_one_started_with_older_code_is_never_put_first(self):
+        self.turns(a=60, b=3600)
+        self.old = ("b1", "b2")
+        self.assertEqual(self.names(*self.W)[0], "a1")
+        self.old = ("b1",)
+        self.assertEqual(self.names(*self.W)[0], "b2")
+
+    def turns(self, **ago):
+        (self.dir / "turns.json").write_text(json.dumps({k: time.time() - v for k, v in ago.items()}))
+
+    def names(self, *waiters, holder="a"):
+        """The order of waiters (name, project, priority, minutes waited), while `holder` has the slot."""
+        for i, (name, project, prio, mins) in enumerate(waiters):
+            at = time.time() - mins * 60
+            (self.dir / "queue" / f"{i:03d}-{os.getpid()}.q").write_text(json.dumps(
+                {"pid": os.getpid(), "label": name, "project": project, "priority": prio, "ts": at,
+                 "fair": name not in self.old}))
+        with mock.patch.object(slots, "_holders", lambda d: [{"project": holder, "slot": 0}] if holder else []):
+            return [w["label"] for w in slots._machine_waiters(self.dir)]
+
+    W = (("a1", "a", 2, 40), ("a2", "a", 2, 5), ("b1", "b", 1, 31), ("b2", "b", 0, 45), ("c1", "c", 0, 10))
+
+    def test_a_project_without_a_turn_for_30_minutes_goes_next(self):
+        self.turns(a=60, b=3600)
+        self.assertEqual(self.names(*self.W), ["b1", "a1", "a2", "b2", "c1"])
+
+    def test_after_its_one_run_the_usual_order_holds_again(self):
+        self.turns(a=600, b=60)
+        self.assertEqual(self.names(*self.W), ["a1", "a2", "b1", "b2", "c1"])
+
+    def test_not_while_a_run_of_it_is_going(self):
+        self.turns(a=60, b=3600)
+        self.assertEqual(self.names(*self.W, holder="b")[0], "a1")
+
+    def test_of_two_the_one_whose_turn_is_longest_ago(self):
+        self.turns(a=60, b=3600, c=7200)
+        self.assertEqual(self.names(*self.W[:4], ("c1", "c", 0, 33))[0], "c1")
+
+    def test_not_while_two_may_run(self):
+        self.turns(a=60, b=3600)
+        with mock.patch.object(slots, "machine_gate_limit", lambda: (2, "")):
+            self.assertEqual(self.names(*self.W)[0], "a1")
+
+    def test_a_turn_is_written_down_and_the_queue_goes_by_it(self):
+        with mock.patch.object(slots, "TURN_SEC", 0.5):
+            got = []
+
+            def go(name, **kw):
+                with slots.machine_gate(name, **kw):
+                    got.append(name)
+                    time.sleep(0.1)
+            with slots.machine_gate("first", project="a"):
+                for i, (n, pr) in enumerate((("a1", 2), ("a2", 2), ("b1", 1), ("b2", 1))):
+                    self.spawn(go, n, project=n[0], priority=pr)
+                    self.waiting(i + 1)
+                time.sleep(0.6)
+            self.assertTrue(until(lambda: len(got) == 4))
+        self.assertEqual(got[0], "b1")
+        self.assertLess(got.index("a1"), got.index("b2"))
+        self.assertEqual(set(slots._turns(self.dir, "turns.json")), {"a", "b"})
 
 
 class Died(Base):
@@ -399,6 +488,82 @@ class TwoAtATime(Base):
         self.waiting(1)
         self.job(self.b, "b1")
         self.assertEqual(self.lines(), ["+a1", "+b1", "-b1"])
+
+
+class GateReady(Base):
+    """`commands.gate_ready` is asked before the gate takes the machine's turn, and a gate that finds it can't
+    start after all gives the turn back (exit 75)."""
+
+    def setUp(self):
+        super().setUp()
+        self.ok = self.a.base / "ok"
+        for p in (mock.patch.dict(os.environ, {"AGENTRYKIT_TRUST": "all"}), mock.patch.object(merge, "READY_SEC", 0.1),
+                  mock.patch.object(merge, "GAVE_BACK_SEC", 1.5)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def gate(self, cmd, ready=None, out=None):
+        cfg = load_config(self.a.root)
+        cfg["commands"]["gate_ready"] = f"test -e {self.ok} || {{ echo a walk is running; exit 1; }}" if ready is None else ready
+        rc = merge.gate_run(cfg, self.a.root, cmd, self.a.root, 1, self.a.base / "g.log")[0]
+        if out is not None:
+            out.append(rc)
+
+    def test_others_go_past_a_gate_that_could_not_start(self):
+        out = []
+        t = self.spawn(self.gate, f"echo +gate >> {self.log}", None, out)
+        self.assertTrue(until(lambda: any(w["why"] == "a walk is running" and w["hold"]
+                                          for w in slots.machine_status()["waiting"])))
+        self.assertEqual(self.job(self.b, "y", 0, wait_max=5), 0)
+        self.assertEqual(self.lines(), ["+y", "-y"])
+        self.ok.touch()
+        t.join(20)
+        self.assertEqual((self.lines(), out), (["+y", "-y", "+gate"], [0]))
+
+    def test_the_short_lane_waits_for_it_too(self):
+        with mock.patch.object(slots, "short_lane", lambda *a, **k: {"what": "w", "short": lambda: "", "done": {}}):
+            t = self.spawn(self.gate, f"echo +gate >> {self.log}")
+            self.waiting(1)
+            time.sleep(0.5)
+            self.assertEqual(self.lines(), [])
+            self.ok.touch()
+            t.join(20)
+        self.assertEqual(self.lines(), ["+gate"])
+
+    def test_a_gate_that_exits_75_gives_the_turn_back_and_keeps_its_place(self):
+        self.ok.touch()
+        out, again = [], self.a.base / "again"
+        t = self.spawn(self.gate, f"echo +gate >> {self.log}; test -e {again} || {{ touch {again}; sleep 1; exit 75; }}", None, out)
+        self.assertTrue(until(lambda: self.lines() == ["+gate"]))
+        since = time.time()
+        self.assertEqual(self.job(self.b, "y", 0, wait_max=10), 0)
+        self.assertEqual(self.lines(), ["+gate", "+y", "-y"])
+        w = slots.machine_status()["waiting"]
+        self.assertEqual(len(w), 1)
+        self.assertLess(w[0]["ts"], since)
+        self.assertIn("gave its turn back", w[0]["why"])
+        t.join(20)
+        self.assertEqual((self.lines(), out), (["+gate", "+y", "-y", "+gate"], [0]))
+
+    def test_without_the_setting_75_is_a_failed_gate(self):
+        out = []
+        self.gate("exit 75", "", out)
+        self.assertEqual(out, [75])
+
+    def test_a_command_nobody_approved_is_not_run(self):
+        ran = self.a.base / "ran"
+        out = []
+        with mock.patch.object(merge.trust, "allowed", lambda root, cfg, key: key != "commands.gate_ready"), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.gate("true", f"touch {ran}; exit 1", out)
+        self.assertEqual((out, ran.exists()), ([0], False))
+        self.assertIn("commands.gate_ready", err.getvalue())
+
+    def test_no_answer_in_time_is_a_no(self):
+        with mock.patch.object(merge, "READY_TIMEOUT", 0.2):
+            self.assertIn("no answer", merge._ready_answer(self.a.root, "sleep 5"))
+        self.assertEqual(merge._ready_answer(self.a.root, "true"), "")
+        self.assertIn("exit 3", merge._ready_answer(self.a.root, "exit 3"))
 
 
 class OneWaitsPerTicket(Base):

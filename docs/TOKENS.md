@@ -43,7 +43,8 @@ kit's defaults come from measuring a busy real team (180+ worker chats over two 
    ticket needs.
 7. **No idle cost.** Workers never watch anything. The lead is woken at most once per
    `lead.digest_minutes`, and only when something needs it (blocked, review, merge, gate failure).
-8. **Bounded growth.** `roles.<name>.autocompact` (150k workers, 300k lead). A ticket too big for that is
+8. **Bounded growth.** `roles.<name>.autocompact` (150k workers, 300k lead). Claude Code compacts
+   about 32k below the setting: 150k = at about 118k, 230k = at about 198k. A ticket too big for that is
    handed over with a checkpoint, not compacted again and again.
 9. **Sub-agent cap.** `limits.subagents_per_ticket` (3), stated in every brief.
 10. **Right model per ticket.** Default `models.default` / `models.effort` (Opus, medium). The lead may

@@ -7,8 +7,8 @@ Without this a worker claims the ticket, then finds that the site's sign-in has 
   cache (~/.aws/sso/cache, its latest expiresAt), nothing to record. Machine-wide: `_home/signins.json`.
 - What a ticket needs: a project's `dispatch.browser_signins` (e.g. ["hub"]) is needed by its `--wait-browser`
   tickets. One that is not live holds the ticket in the queue (dispatch skips it; it starts by itself on the
-  pass after the sign-in is back) and DMs the owner once per expiry through the Slack outbox.
-- WARN_MIN (30) before a live sign-in expires, the owner gets one DM to refresh it (the home ticker's pass), for
+  pass after the sign-in is back); once per expiry Home hears which tickets, the owner on Slack only "please sign in".
+- WARN_MIN (30) before a live sign-in expires, the owner is asked once to refresh it (the home ticker's pass), for
   every recorded site and every site a project lists.
 """
 from __future__ import annotations
@@ -133,9 +133,17 @@ def _once(key: str, now: _dt.datetime) -> bool:
     return True
 
 
-def _slack(text: str, now: _dt.datetime) -> str:
-    from agentrykit import stallguard as SG
-    return SG.slack(text, now.timestamp())
+def _name(site: str) -> str:
+    return "AWS" if site == AWS else site
+
+
+def _tell(owner: str, home: str, now: _dt.datetime) -> str:
+    """The owner gets the plain request, Home the whole story. "" = the owner's went out, else why not."""
+    from agentrykit import home as H
+    from agentrykit import ownernote as ON
+    err = ON.send("signin", owner, now.timestamp())
+    H.say(home + (f" The owner was not asked: {err}." if err else " The owner was asked on Slack."), "ak")
+    return err
 
 
 def alert_held(project: str, held: list[tuple[str, str, str]], now: _dt.datetime | None = None,
@@ -156,8 +164,10 @@ def alert_held(project: str, held: list[tuple[str, str, str]], now: _dt.datetime
         key = f"held:{site}:{exp.isoformat() if exp else rec.get('at', '')}"
         if not _once(key, now):
             continue
-        err = _slack(f"{project}: {', '.join(ts)} held in the queue: the {site} sign-in is {why}. "
-                     f"To resume: {fix(site)}; it starts by itself once the sign-in is live.", now)
+        err = _tell(f"Work is waiting because you are not signed in to {_name(site)} any more. "
+                    f"Please sign in to {_name(site)} again at the computer.",
+                    f"{project}: {', '.join(ts)} held in the queue: the {site} sign-in is {why}. "
+                    f"To resume: {fix(site)}; it starts by itself once the sign-in is live.", now)
         did.append(f"sign-in {site}: owner DM" + (f" not sent: {err}" if err else " sent"))
     return did
 
@@ -173,8 +183,10 @@ def warn(sites: list[str], now: _dt.datetime | None = None, path: Path | None = 
             continue
         if not _once(f"warn:{site}:{exp.isoformat()}", now):
             continue
-        err = _slack(f"The {site} sign-in expires in {ago(exp - now)} ({exp.astimezone():%H:%M}). "
-                     f"Refresh it before work blocks: {fix(site)}.", now)
+        err = _tell(f"Your {_name(site)} sign-in runs out at {exp.astimezone():%H:%M}. "
+                    f"Please sign in to {_name(site)} again before then.",
+                    f"The {site} sign-in expires in {ago(exp - now)} ({exp.astimezone():%H:%M}). "
+                    f"Before work blocks: {fix(site)}.", now)
         did.append(f"sign-in {site}: expiry warning" + (f" not sent: {err}" if err else " sent"))
     return did
 

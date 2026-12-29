@@ -22,11 +22,17 @@ class SigninsTest(unittest.TestCase):
         (self.home / "slack-outbox").mkdir(parents=True)
         self.aws = Path(self.tmp.name) / "aws"
         self.aws.mkdir()
+        say = mock.patch("agentrykit.home.say")
+        self.say = say.start()
+        self.addCleanup(say.stop)
         self.now = _dt.datetime(2026, 12, 18, 20, 0, tzinfo=_dt.timezone.utc)
 
     def tearDown(self):
         self.env.stop()
         self.tmp.cleanup()
+
+    def home_heard(self) -> str:
+        return " | ".join(c.args[0] for c in self.say.call_args_list)
 
     def dms(self) -> list[str]:
         return [json.loads(f.read_text())["text"] for f in sorted((self.home / "slack-outbox").glob("*.json"))]
@@ -54,8 +60,10 @@ class SigninsTest(unittest.TestCase):
         SI.alert_held("webshop", [("T-1322", "P1", "hub"), ("T-1323", "P2", "hub")], self.now)
         SI.alert_held("webshop", [("T-1322", "P1", "hub")], self.now + _dt.timedelta(minutes=5))
         self.assertEqual(len(self.dms()), 1)
-        self.assertIn("T-1322 (P1), T-1323 (P2)", self.dms()[0])
-        self.assertIn("hub sign-in is expired at", self.dms()[0])
+        self.assertIn("Please sign in to hub again", self.dms()[0])        # the owner: what to do
+        self.assertNotIn("T-1322", self.dms()[0])
+        self.assertIn("T-1322 (P1), T-1323 (P2)", self.home_heard())       # Home: the whole story
+        self.assertIn("hub sign-in is expired at", self.home_heard())
         SI.mark("hub", True, now=self.now - _dt.timedelta(hours=8, minutes=30))   # a new expiry: a new DM
         SI.alert_held("webshop", [("T-1322", "P1", "hub")], self.now)
         self.assertEqual(len(self.dms()), 2)
@@ -66,12 +74,14 @@ class SigninsTest(unittest.TestCase):
         later = self.now + _dt.timedelta(hours=7, minutes=35)
         self.assertEqual(SI.warn([], later), ["sign-in hub: expiry warning sent"])
         self.assertEqual(SI.warn([], later + _dt.timedelta(minutes=5)), [])
-        self.assertIn("expires in 25 min", self.dms()[0])
+        self.assertIn("runs out at", self.dms()[0])
+        self.assertIn("expires in 25 min", self.home_heard())
 
     def test_warns_for_aws_sso_a_project_lists(self):
         (self.aws / "a.json").write_text(json.dumps({"accessToken": "x", "expiresAt": "2026-12-18T20:20:00Z"}))
         self.assertEqual(SI.warn([SI.AWS], self.now, aws_cache=str(self.aws)), ["sign-in aws-sso: expiry warning sent"])
-        self.assertIn("aws sso login", self.dms()[0])
+        self.assertIn("sign in to AWS again", self.dms()[0])
+        self.assertIn("aws sso login", self.home_heard())
 
     def test_dispatch_holds_then_resumes(self):
         c = cfg(dispatch={"browser_signins": ["hub"]})
@@ -89,7 +99,7 @@ class SigninsTest(unittest.TestCase):
         self.assertEqual(SI.dead(["hub"]), {"hub": "signed out"})
         acts = [D.Action("skip", "T-9", "developer", reason="waits for sign-in hub: signed out (sign in again)")]
         D._signin_alert(Path(self.tmp.name), {"project": {"name": "webshop"}}, acts, [{"id": "T-9", "priority": "P0"}])
-        self.assertIn("webshop: T-9 (P0) held", self.dms()[0])
+        self.assertIn("webshop: T-9 (P0) held", self.home_heard())
 
 
 if __name__ == "__main__":

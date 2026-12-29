@@ -70,9 +70,14 @@ SCHEMA: dict[str, Field] = {
     "commands.gate_own_turn": Field("bool", False, "The gate command takes the machine's gate slot itself (`ak slot run`) for what it "
                                    "runs here, so ak merge holds none meanwhile: for a gate that mostly runs elsewhere (ak cloud "
                                    "run). Its wait for a slot then counts in commands.gate_timeout_min"),
+    "commands.gate_ready": Field("str", "", "Quick check, run in the main checkout before a gate takes the machine's slot: exit 0 = the gate "
+                                "could start now; anything else = it waits while others go past it, and the last line it prints is "
+                                "shown as the reason in `ak slot status`. Asked about every 15 s, so it must reserve nothing. With it, a gate "
+                                "that finds it can't start after all exits 75: it gives the slot back and keeps its place (empty = off)"),
     "commands.gate_timeout_min": Field("int", 60, "Gate is killed and the merge refused after this many minutes", min=1, max=1440),
     "commands.main_check_branch": Field("str", "", "The branch the main check tests, when work collects on another one "
                                         "than project.main_branch, e.g. an integration branch (empty = main)"),
+    "commands.night_list_pause": Field("str", "", "While this file exists (path from the project's folder), the project's night list (ak slot night) starts nothing: for a long run of its own that goes first"),
     "commands.night_run": Field("bool", True, "With [home] full_test_hours: the watcher starts the night's full run "
                                 "(false = you start it yourself, with `ak slot run`)"),
     "commands.full_tests": Field("list", [], "Commands that run the whole test suite but do not look like it, such as a "
@@ -493,7 +498,7 @@ ROLE_SCHEMA: dict[str, Field] = {
     "model": Field("str", "", "Model (empty = models.default)", pattern=MODEL_RE + "|"),
     "effort": Field("str", "", "Effort (empty = models.effort)", choices=("",) + EFFORTS),
     "cap": Field("int", 1, "Max chats of this role at once", min=0, max=64),
-    "autocompact": Field("str", "150k", "Auto-compact threshold, e.g. 150k (a chat starts with 100k to 400k, whatever is set)", pattern=AUTOCOMPACT_RE),
+    "autocompact": Field("str", "150k", "Auto-compact limit. The chat compacts about 32k earlier: 150k at 118k, 230k at 198k, 300k at 268k (allowed: 100k to 400k)", pattern=AUTOCOMPACT_RE),
     "mcp": Field("list", [], "Extra MCP servers for this role (on top of mcp.default)"),
     "skills": Field("list", [], "Skills this role uses (slash commands stay on for it whatever launch.slash_commands says)"),
     "slash_commands": Field("bool", True, "Slash commands and the skills list in this role's chats (false = off, ~4k tokens saved)"),

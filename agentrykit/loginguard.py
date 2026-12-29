@@ -7,7 +7,8 @@ happens at night, and none of them can tell the owner. The kit cannot sign in ei
 - **Back:** a chat on it answers again.
 - Read from the chats' own transcripts (`<login>/sessions/<pid>.json` names each live chat, `<login>/projects/` holds
   what it said). No login file is opened and nothing is signed in.
-- Told through the owner's Slack outbox when there is one, and in Home's main chat.
+- Out: the owner is asked on Slack to sign in, in two plain sentences, and Home's main chat hears the whole story.
+  Back: Home only, there is nothing left for the owner to do.
 - While no login a project may use answers, and for an hour after, its "work is stuck" and "silent" lines are not
   sent (`quiet`): they would only repeat it.
 
@@ -123,10 +124,11 @@ def _names(names: list[str]) -> str:
     return ", ".join(names[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")
 
 
-def _tell(text: str) -> None:
+def _tell(text: str, owner: str = "") -> None:
     from agentrykit import home as H
-    from agentrykit import stallguard as SG
-    SG.slack(text)
+    from agentrykit import ownernote as ON
+    if owner:
+        ON.send("login", owner)
     H.say(text, "ak")
 
 
@@ -152,7 +154,9 @@ def check(now: float | None = None, *, seen=None, tell=None, state: dict | None 
             st[d] = {"out": since}
             tell(f"The Claude login in {_short(d)} ran out at {_dt.datetime.fromtimestamp(since):%H:%M}. The chats on it "
                  f"stand still until you sign in: type /login in one of them ({_names([r[0] for r in bad])}). "
-                 "I'll say once when it is back.")
+                 "I'll say once when it is back.",
+                 f"A Claude sign-in ran out at {_dt.datetime.fromtimestamp(since):%H:%M}, and the chats on it stand "
+                 "still. Please type /login in one of them at the computer.")
             did.append(f"login {_short(d)} ran out: told the owner")
         elif e.get("out") and good > newest:
             mins = max(1, round((good - e["out"]) / 60))
@@ -160,7 +164,7 @@ def check(now: float | None = None, *, seen=None, tell=None, state: dict | None 
             st[d] = {"back": now}
             tell(f"The Claude login in {_short(d)} is back, after {mins // 60} h {mins % 60:02d} min."
                  + (f" Not heard from since: {still}; a message wakes each of them." if still else ""))
-            did.append(f"login {_short(d)} is back: told the owner")
+            did.append(f"login {_short(d)} is back: told the main chat")
         elif e.get("suspect"):
             st[d] = {k: v for k, v in e.items() if k != "suspect"}
     if state is None and json.dumps(st, sort_keys=True) != before:

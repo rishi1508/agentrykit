@@ -372,8 +372,64 @@ def gate_priority(root: Path, tickets) -> int:
     return max(ranks, default=1)
 
 
+class TreeMoved(Exception):
+    """The ticket's worktree changed while its gate waited or ran: what was tested is not what would land."""
+
+
+def _moved_waiting(wt: Path, head: str) -> str:
+    """Why the gate must not start on this worktree any more ("" = it is still the noted commit)."""
+    now = git("rev-parse", "HEAD", cwd=wt)
+    if now != head:
+        return f"the branch moved while its gate waited ({head[:9]} -> {now[:9]})"
+    files = git("diff", "--name-only", "HEAD", cwd=wt).split("\n")
+    return f"files were edited while the gate waited: {', '.join(files[:5])}" if files != [""] else ""
+
+
+READY_SEC = 15.0            # commands.gate_ready is asked this often while a gate waits
+READY_TIMEOUT = 20.0
+GAVE_BACK = 75              # EX_TEMPFAIL: a gate with commands.gate_ready can't start after all
+GAVE_BACK_SEC = 120.0       # ... and is not asked again for this long, so it doesn't take turn after turn
+
+
+def _ready_answer(root: Path, cmd: str) -> str:
+    """Why `commands.gate_ready` says the gate can't start now ("" = it can)."""
+    p = subprocess.Popen(cmd, shell=True, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, errors="replace", start_new_session=True)
+    try:
+        out = p.communicate(timeout=READY_TIMEOUT)[0]
+    except subprocess.TimeoutExpired:
+        return f"commands.gate_ready: no answer in {READY_TIMEOUT:g} s"
+    finally:
+        if p.poll() is None:
+            slots._kill_group(p, grace=0)
+    lines = out.strip().splitlines()
+    return (lines[-1][:200] if lines else f"commands.gate_ready: exit {p.returncode}") if p.returncode else ""
+
+
+def _gate_ready(root: Path, cfg: dict):
+    """`ready(gave_back=False)` for machine_gate from `commands.gate_ready`, None when it is not set or not approved.
+    The answer is kept for READY_SEC; `gave_back=True` closes it for GAVE_BACK_SEC."""
+    cmd = cfg_get(cfg, "commands.gate_ready", "") or ""
+    if not cmd:
+        return None
+    if not trust.allowed(root, cfg, "commands.gate_ready"):
+        print("ak merge: commands.gate_ready is not approved (ak trust); the gate waits without it", file=sys.stderr)
+        return None
+    until, why = 0.0, ""
+
+    def ready(gave_back: bool = False) -> str:
+        nonlocal until, why
+        if gave_back:
+            until, why = time.monotonic() + GAVE_BACK_SEC, "gave its turn back: the gate could not start"
+        elif time.monotonic() >= until:
+            why = _ready_answer(root, cmd)
+            until = time.monotonic() + READY_SEC
+        return why
+    return ready
+
+
 def gate_run(cfg: dict, root: Path, cmd: str, cwd: Path, timeout_min: float, log: Path,
-             base: str = "") -> tuple[int, str]:
+             base: str = "", head: str = "") -> tuple[int, str]:
     """The gate itself: in one of the machine's `[home] max_gates` slots (waiting for it is queue time: the timeout
     starts with the command), at `limits.gate_nice`, pushing other slot jobs to `limits.nice_during_gate` and
     workers' own builds and tests to `limits.test_nice`. The command gets AK_GATE=1, so a slot it asks
@@ -381,7 +437,9 @@ def gate_run(cfg: dict, root: Path, cmd: str, cwd: Path, timeout_min: float, log
     counted when it starts: workers' builds are at test_nice by then. With `base`, AK_GATE_BASE = the commit the tree
     was built on, so a script picking tests from `git diff "$AK_GATE_BASE"...HEAD` sees only the tickets it
     gates, not those of a gate it is stacked on. The machine slot is queued by the gated tickets' priority (the
-    tickets _GATE_TICKETS names). `commands.gate_own_turn`: no machine slot, commands.gate takes it."""
+    tickets _GATE_TICKETS names). `commands.gate_own_turn`: no machine slot, commands.gate takes it.
+    `commands.gate_ready`: asked before the slot is taken; a gate that exits GAVE_BACK then waits again.
+    `head`: the commit that would land; TreeMoved when `cwd` is something else once the turn came."""
     name = cfg_get(cfg, "project.name", "") or root.name
     tickets = _GATE_TICKETS.get()
 
@@ -390,16 +448,30 @@ def gate_run(cfg: dict, root: Path, cmd: str, cwd: Path, timeout_min: float, log
         slots.nice_workers(root, cfg)
     whole = cmd == cfg_get(cfg, "commands.gate", "")
     small = {} if whole else slots.short_lane(root, cfg, f"{name}: slim gate", narrow=True)
-    turn = contextlib.nullcontext() if whole and cfg_get(cfg, "commands.gate_own_turn", False) else slots.machine_gate(
-        f"{name}: {log.stem}", on_wait=_say_machine_wait, project=name, tickets=tickets, priority=gate_priority(root, tickets),
-        **small)
-    with turn as lane, gatescript.prepared(root, cfg, cmd, cwd) as cmd:
-        rc, tail = run_cmd(cmd, cwd, timeout_min, log, nice=int(cfg_get(cfg, "limits.gate_nice", 10) or 0), tick=tick,
-                       env={**os.environ, **slots.turn_env(), "AK_GATE": "1", "AK_GATE_WORKERS": str(gate_workers(cfg)),
-                            **(slots.short_env() if slots.is_short(lane) else {}),
-                            **({"AK_GATE_BASE": base} if base else {})})
-        small.get("done", {})["rc"] = rc
-        return rc, tail
+    own = whole and cfg_get(cfg, "commands.gate_own_turn", False)
+    ready = None if own else _gate_ready(root, cfg)
+    wait = {}
+    if ready:
+        wait = {"ready": ready, "since": time.time()}       # `since`: its place in the queue, also after it gave the slot back
+        if closed := small.get("short"):
+            small["short"] = lambda: ready() or closed()
+    while True:
+        turn = contextlib.nullcontext() if own else slots.machine_gate(
+            f"{name}: {log.stem}", on_wait=_say_machine_wait, project=name, tickets=tickets, priority=gate_priority(root, tickets),
+            **small, **wait)
+        with turn as lane, gatescript.prepared(root, cfg, cmd, cwd) as c:
+            if head and (why := _moved_waiting(cwd, head)):
+                raise TreeMoved(why)
+            rc, tail = run_cmd(c, cwd, timeout_min, log, nice=int(cfg_get(cfg, "limits.gate_nice", 10) or 0), tick=tick,
+                               env={**os.environ, **slots.turn_env(), "AK_GATE": "1", "AK_GATE_WORKERS": str(gate_workers(cfg)),
+                                    **(slots.short_env() if slots.is_short(lane) else {}),
+                                    **({"AK_GATE_BASE": base} if base else {})})
+            small.get("done", {})["rc"] = rc
+        if not ready or rc != GAVE_BACK:
+            return rc, tail
+        ready(gave_back=True)
+        print("ak merge: the gate could not start and gave the machine's slot back (exit 75); it keeps its place and "
+              f"waits again. Log: {log}", file=sys.stderr)
 
 
 def _say_machine_wait(n: int) -> None:
@@ -1399,7 +1471,10 @@ def _gate_one(root: Path, cfg: dict, wt: Path, ticket: str, branch: str, tip: st
                 if delta:
                     log_event(root, "delta_gate", tickets=[ticket], base=gated_on, main=old, cmd=delta)
                     cmd = delta
-            rc, tail = gate_run(cfg, root, cmd, wt, mins, glog, base=old)
+            try:
+                rc, tail = gate_run(cfg, root, cmd, wt, mins, glog, base=old, head=head)
+            except TreeMoved as e:
+                return _report(root, ticket, Result(CANNOT, f"{e}; nothing landed: commit, then ak merge again", gate_runs=runs))
             secs = round(time.monotonic() - t0)
             runs += 1
             if timed_out(rc, tail):
@@ -1416,11 +1491,16 @@ def _gate_one(root: Path, cfg: dict, wt: Path, ticket: str, branch: str, tip: st
                 return _report(root, ticket, Result(RED, f"gate failed ({rc}) after {secs}s, log {glog}:\n{tail}",
                                                     failed=[ticket], gate_runs=runs))
             gated_on = old
+            landed = git("rev-parse", "HEAD", cwd=wt)
+            if landed != head:
+                now = git("rev-parse", base, cwd=root)
+                if mode != "pr" and now == landed:
+                    head = landed  # the gate rebased onto a newer main and landed that (see advance_main)
+                elif now == old or not _is_ancestor(root, now, landed):     # else the gate rebased: the retry below
+                    return _report(root, ticket, Result(CANNOT, f"the branch moved while its gate ran ({head[:9]} -> "
+                                                        f"{landed[:9]}); nothing landed: ak merge again", gate_runs=runs))
             if mode == "pr":
                 return open_pr(root, wt, cfg, ticket, branch, main, head, secs, runs)
-            landed = git("rev-parse", "HEAD", cwd=wt)
-            if landed != head and git("rev-parse", main, cwd=root) == landed:
-                head = landed  # the gate rebased onto a newer main and landed that (see advance_main)
         try:
             with contextlib.nullcontext() if fast else land_lock(root):
                 advance_main(root, main, head, old)

@@ -10,6 +10,11 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
   short lane for quick ones. While you use the computer it can hold itself to one. The guard sends a chat that starts a
   heavy run directly to the queue; heavy work outside it gets the smallest share of the CPU.
 - Whole test suites can run once a night; by day a merge runs only the tests of the changed piece and of risky areas.
+- `ak slot day on` (off by default): by day, a run that took over 8 minutes last time goes on a night list by itself and
+  runs at night. `ak slot night` shows the list; `ak slot allow` lets one ticket through until a time you give.
+- A test command that was green on a commit is not run again on the same commit, and a run that waited an hour for its
+  turn gives its place up (both are settings).
+- `commands.gate_ready`: your own quick check that says whether a merge can start now. While it says no, others go first.
 - `ak load`, the Home pane and the Status tab show what CPU and memory go to: tests, chats, the kit, other programs.
 - `ak home times` says per project how long was spent building, testing, waiting and repairing.
 - `ak cloud run` sends a test job to one of Claude's cloud machines (off by default). Only committed files go, after a
@@ -29,6 +34,22 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
 - Messages reach a chat that has a document panel open above its input line; none is typed twice.
 - The guard also sees whole-project type checks and builds, test lists made by another command, and heavy scripts you name
   in the settings. A project can put its own command in the refusal, and pause its heavy runs with a file.
+- A merge lands exactly what its tests ran on. If the branch changes meanwhile, nothing lands and one line says so.
+- Browser tests take a place in the machine's queue too.
+- A question open on a chat's screen is told to Home's main chat at once; the kit never presses a key there.
+- What the kit sends to Slack by itself is at most two plain sentences, and only when you have to do something.
+- An idle chat that is closed keeps the timers it brought from an earlier session. If one can't be kept, it stays open.
+- `ak load` counts a project's own background services under its tests.
+- A red main check is cleared when the same check passes by hand on a newer commit of main.
+- The auto-compact setting says at which size a chat really compacts, about 32k below the set limit.
+- The guard refuses a delete that Claude Code would stop the chat on (`rm $A/$b`, `$A/{b,c}`, `$A/*`) and names the spelling that passes.
+- The safety text of every chat says how to delete without stopping on a question: a literal path or `"${S:?}"`.
+- A test run that the short lane stopped as too long keeps its place in the queue until it had one full turn, at most 4 hours and only while its chat is there.
+- By day, test files that never ran are no longer refused with the length of another run.
+- Test queue: while one run goes at a time, a project that waited 30 minutes without a turn gets the next one, and keeps its place at the waiting limit.
+- The memory guard tells a stall of one run to that run's project only, while memory is free, and asks nobody to pause.
+- Short test runs wait less: named tests and type checks use the short lane until one run took too long, and are stopped at its limit while nothing shows how long they take.
+- A worker that retires within a second of taking its ticket is no longer taken for a crashed one.
 - Queued commands keep their `$$` and `$NAME` with newer versions of systemd.
 
 ## [0.2.0] - 2026-12-23

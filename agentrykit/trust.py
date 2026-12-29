@@ -35,7 +35,7 @@ from typing import Any, Callable
 
 from . import util
 
-KEYS = ("commands.worktree_setup", "commands.gate", "commands.gate_slim", "commands.gate_rerun", "commands.gate_bisect", "commands.main_check", "commands.main_check_poll", "commands.pre_merge", "lead.command", "capacity.usage_command")
+KEYS = ("commands.worktree_setup", "commands.gate", "commands.gate_slim", "commands.gate_ready", "commands.gate_rerun", "commands.gate_bisect", "commands.main_check", "commands.main_check_poll", "commands.pre_merge", "lead.command", "capacity.usage_command")
 ENV = "AGENTRYKIT_TRUST"
 FILE = "trust.json"
 

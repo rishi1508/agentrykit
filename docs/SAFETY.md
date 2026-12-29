@@ -147,6 +147,11 @@ command, chat, ticket, reason). An empty reason does not count.
 checks and builds), `guard.heavy_hint` your project's own command to name in the refusal,
 `guard.pause_file` a file that, while it exists, stops runs of a few named files too.
 
+**Deletes that would stop a chat.** Claude Code asks before an `rm` when it cannot tell what an empty variable would
+make it hit, and the chat stands still until somebody answers. In every kit chat, 47 mode too, the guard refuses the usual
+forms first (`rm $A/$b`, `$A/{b,c}`, `$A/*`, `$D` set from a command other than `mktemp`) and names the spelling that passes:
+a literal path or `"${A:?}"`. It only ever says no; literal paths are never caught by it.
+
 Apart from that, in 47 mode the assistant or lead chat has no kit blocker at all (whoever sets that permission mode
 accepts the risk): every owner verb runs for it, `ak answer`, `ak review --approve`,
 `ak merge --accept-main` and `--sync-remote`, `ak trust`, `ak config set`
@@ -315,22 +320,38 @@ are no per-person permissions yet.
   further full run. A failure it cannot re-run alone (a collection error naming no test id), more than 5 failed
   tests, a red with every ticket, or a red only with two tickets together bisects as before; `merge.bisect = false`
   turns this off too.
-- `[home] one_heavy_run = 1` lets one heavy test run go at a time on the whole machine: gates, `ak slot run` heavy
-  jobs and main checks that run here. Order: P0, a main check that waited 2 hours, the nearest `ak slot deadline`, ticket priority, arrival. Tests started
+- `[home] one_heavy_run = 1` lets one heavy test run go at a time on the whole machine: gates, `ak slot run` heavy and browser
+  jobs and main checks that run here. Order: while one run
+  goes at a time, first one run of a project that waited 30 minutes without a turn; then P0, a main check that waited 2 hours, the nearest `ak slot deadline`, ticket priority, arrival. Tests started
   without `ak slot run` are not seen by it.
   `= 2` lets a second one go beside it, when it is another project's and 8 GB of memory are free. While
   no other project waits, the second may be the same project's, from another ticket and checkout. A ticket waits once:
   a second `ak slot run` of it is refused with one line while the first waits; `--replace` ends that one and takes its place.
 - `[home] short_lane_min = 3` opens a short lane beside that one run: a job whose last successful run took at
-  most 3 minutes need not wait for the heavy one; without a successful run it does, except
-  that a new command naming its test files may go in once, however that ends. Projects take turns, before
+  most 3 minutes need not wait for the heavy one; without a successful run it does. A command
+  that names its test files and a type check go in without one, also after red runs: they are stopped at those 3 minutes,
+  start again in the normal line by themselves, and stay there until a green run was short. Projects take turns, before
   priority. One at a time on the machine, two test workers, closed while less than 8 GB (or `limits.mem_floor_gb`, if
   more) of memory is free. A run that passes 8 minutes in it goes on, but the next one may start beside it, and its
   command waits in the normal line from then on.
-  A run with `--max-hold` over 8 minutes says itself that it is long and stays out.
+  A run with `--max-hold` over 8 minutes says itself that it is long and stays out until a green run was short; a type
+  check goes in all the same.
+- `commands.gate_ready` is for a project whose gate has rules of its own about when it may start: `ak merge` asks it
+  before it takes the machine's slot, and until it exits 0 the gate waits while others go past it. A gate that got the
+  slot and still can't start exits 75 within a minute or two: the slot goes to the next one, the gate keeps its place
+  and is asked again after 2 minutes.
 - `[home] one_run_in_use_min = 15`: while somebody touched this computer's keyboard or mouse in the last 15 minutes, one
   run goes at a time in all, short ones included. Runs that already go are not stopped, and everybody keeps their place
   in the queue. Read from GNOME; where that is not possible the computer counts as in use.
+- `ak slot day on` sets three rules for `ak slot run`, `ak slot day off` ends them at once, for the whole machine:
+  `[home] day_run_max_min = 8`: from 08:00 to 22:00 (`day_run_hours`) a run that took longer the last time, or states
+  more with --max-hold and never ran, does not start: it goes on the night list (`ak slot night`), the watcher runs it at
+  night (not while the file of `commands.night_list_pause` exists), and the result is a note on its ticket. Nothing that already runs is stopped. `ak slot allow T-n --until ... --why
+  ...` lets a ticket's runs start, `--full-ok "why"` one urgent repair; both are logged. `same_commit_once = 1`: a plain test
+  command that was green on the same commit, with nothing unsaved, shows the old result (`--again` runs it).
+  `slot_wait_max_min = 60`: a run that waited so long gives its place up (exit 125), unless its project
+  had no turn in that time. A run that the short lane stopped as too long keeps its place until it had one full
+  turn; it gives up when the chat that started it is gone, or after 4 hours, and its project is told.
 - Everything `ak slot run` starts runs at nice 19 (inside a merge gate: at the gate's own `limits.gate_nice`).
 - `[home] full_test_hours = "2-8"` runs whole test suites only at night: once per project, when something was merged,
   started by the watcher (`commands.main_check`, else `commands.gate`; on `commands.main_check_branch` when work

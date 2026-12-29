@@ -11,7 +11,12 @@ turns it off. A running chat reads the rule when it is next started.
 
 ## Slack alerts
 
-When a chat is stuck, Home writes a small JSON file to `~/.local/state/agentrykit/_home/slack-outbox/`, if that folder
+The kit writes to you on Slack only when you have to do something, in at most two short sentences without ticket numbers,
+paths or the text of messages (`agentrykit/ownernote.py` refuses anything else): Home's own chat needs you at the
+computer, a Claude login ran out, or a web sign-in ran out or soon will. Everything else goes to Home's main chat, which
+decides what you hear.
+
+For such a note the kit writes a small JSON file to `~/.local/state/agentrykit/_home/slack-outbox/`, if that folder
 exists. A program of yours (a Slack bridge) sends it and deletes it. The kit ships no bridge yet; without the folder,
 alerts stay in Home and in `_home/tick.log`. Each file holds `{"id": ..., "kind": "owner_note", "text": ...}`.
 

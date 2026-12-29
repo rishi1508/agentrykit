@@ -15,7 +15,7 @@ from agentrykit import trust as T
 from agentrykit import util
 from agentrykit.cli import main
 
-CONFIG = ('[project]\nname = "acme"\n[commands]\ngate = "touch GATE_RAN"\nworktree_setup = "touch SETUP_RAN"\npre_merge = "touch PRE_MERGE_RAN"\nmain_check = "touch MAIN_CHECK_RAN"\nmain_check_poll = "touch POLL_RAN"\ngate_slim = "touch SLIM_RAN"\ngate_rerun = "touch RERUN_RAN"\ngate_bisect = "touch BISECT_RAN"\n'
+CONFIG = ('[project]\nname = "acme"\n[commands]\ngate = "touch GATE_RAN"\nworktree_setup = "touch SETUP_RAN"\npre_merge = "touch PRE_MERGE_RAN"\nmain_check = "touch MAIN_CHECK_RAN"\nmain_check_poll = "touch POLL_RAN"\ngate_slim = "touch SLIM_RAN"\ngate_rerun = "touch RERUN_RAN"\ngate_bisect = "touch BISECT_RAN"\ngate_ready = "touch READY_RAN"\n'
           '[lead]\nnotify = "command"\ncommand = "touch LEAD_RAN"\n[capacity]\nusage_command = "touch USAGE_RAN"\n')
 
 

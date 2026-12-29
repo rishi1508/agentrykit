@@ -5,6 +5,8 @@ import datetime as _dt
 import io
 import json
 import os
+import subprocess
+import threading
 import time
 import unittest
 from unittest import mock
@@ -243,7 +245,7 @@ class ShortLane(QueueBase):
 
     def what(self, repo, cmd):
         name = load_config(repo.root)["project"].get("name") or repo.root.name
-        return f"{name}: {slots._what(cmd, files=nightly.is_named_tests(cmd))}"
+        return f"{name}: {slots.run_name(cmd)}"
 
     def short(self, repo, name, secs=0.4):
         cmd = self.cmd(name, secs)
@@ -294,28 +296,84 @@ class ShortLane(QueueBase):
             got.append(lane())
         self.assertEqual(got, [False, False, True, True, False, False, True])
 
-    def test_a_new_command_with_named_tests_goes_in_once(self):
+    def test_named_tests_go_in_until_one_run_took_too_long(self):
         cfg = load_config(self.a.root)
-        lane = lambda narrow=True: "short" in slots.short_lane(self.a.root, cfg, "a: pytest a.py", narrow=narrow)  # noqa: E731
-        self.assertEqual((lane(), lane(False)), (True, False))
-        worktime.note(what="a: pytest a.py", secs=0, wait=9)
-        self.assertTrue(lane(), "it only waited")
-        worktime.note(what="a: pytest a.py", began=True)
-        self.assertFalse(lane(), "killed there, or still running")
+        lane = lambda narrow=True: slots.short_lane(self.a.root, cfg, "a: pytest a.py", narrow=narrow)  # noqa: E731
+        self.assertEqual((lane()["trial"], "short" in lane(), "short" in lane(False)), (180, True, False))
         worktime.note(what="a: pytest a.py", secs=20, rc=1)
-        self.assertFalse(lane(), "failed there")
+        self.assertEqual(lane()["trial"], 180, "red: still nothing shows how long it takes")
+        worktime.note(what="a: pytest a.py", secs=180, rc=124, stopped=True)
+        self.assertNotIn("short", lane())
+        worktime.note(what="a: pytest a.py", secs=20, rc=1)
+        self.assertNotIn("short", lane(), "red after seconds proves nothing")
         worktime.note(what="a: pytest a.py", secs=20, rc=0)
-        self.assertTrue(lane())
+        self.assertEqual(("short" in lane(), "trial" in lane()), (True, False))
 
-    def test_the_first_time_is_used_up_by_a_failed_run(self):
+    def test_a_red_run_goes_in_again(self):
         self.spawn(self.job, self.a, "big", 3)
         self.assertTrue(until(lambda: "+big" in self.lines()))
         cmd = [*self.cmd("new")[:2], f"echo +new >> {self.log}; exit 1", "pytest", "test_a.py"]
         go = lambda: slots.run_in_slot(self.a.root, "heavy", cmd, cfg=load_config(self.a.root), label="new")  # noqa: E731
-        self.assertEqual(go(), 1)
-        self.assertEqual(self.lines(), ["+big", "+new"])
-        self.assertEqual(go(), 1)
-        self.assertEqual(self.lines(), ["+big", "+new", "-big", "+new"])
+        self.assertEqual((go(), go()), (1, 1))
+        self.assertEqual(self.lines(), ["+big", "+new", "+new"])
+
+    def test_stopped_at_the_limit_it_starts_again_in_the_normal_line(self):
+        self.spawn(self.job, self.a, "big", 3)
+        self.assertTrue(until(lambda: "+big" in self.lines()))
+        cmd = self.cmd("new", 2)
+        real = slots.short_lane
+        with mock.patch.object(slots, "short_lane", lambda *a, **k: (r := real(*a, **k)) and {**r, **({"trial": 1} if "trial" in r else {})}):
+            t0, seen, turn = time.time(), [], slots.machine_gate
+            with mock.patch.object(slots, "machine_gate", lambda *a, **k: seen.append(k["since"]) or turn(*a, **k)):
+                self.assertEqual(slots.run_in_slot(self.a.root, "heavy", cmd, cfg=load_config(self.a.root), label="new"), 0)
+        self.assertEqual((len(seen), seen[1] - t0 < 0.9), (2, True))        # with the time it queued first
+        self.assertGreaterEqual(seen[1], t0)
+        self.assertEqual(self.lines(), ["+big", "+new", "-big", "+new", "-new"])
+        mine = [r for r in worktime.rows() if "test_a.py" in r["what"] and "+new" in r["what"]]
+        self.assertEqual([(r["short"], r["rc"], r.get("stopped")) for r in mine], [(True, 124, True), (False, 0, None)])
+
+    def sent_back(self, **more):
+        """A run that the short lane stopped waits on behind a long one, with a limit of 1.2 s: (its exit code, what its
+        project was told, seconds until it ended)."""
+        self.spawn(self.job, self.a, "big", 6)
+        self.assertTrue(until(lambda: "+big" in self.lines()))
+        real, told, t0 = slots.short_lane, [], time.monotonic()
+        with mock.patch.object(slots, "short_lane", lambda *a, **k: (r := real(*a, **k)) and {**r, **({"trial": 1} if "trial" in r else {})}), \
+                mock.patch.object(slots.dayrules, "wait_max_sec", lambda: 1.2), \
+                mock.patch.object(slots, "BACK_SEC", more.get("most", 60)), \
+                mock.patch.dict(os.environ, {"CLAUDE_PID": str(more.get("chat", os.getpid()))}), \
+                mock.patch("agentrykit.sweep.tell_top", lambda root, cfg, body: told.append(body)):
+            rc = slots.run_in_slot(self.a.root, "heavy", self.cmd("new", 2), cfg=load_config(self.a.root), label="new")
+        return rc, told, time.monotonic() - t0
+
+    def test_sent_back_it_keeps_its_place_until_a_full_turn(self):
+        self.assertEqual(self.sent_back()[:2], (0, []))
+        self.assertEqual(self.lines(), ["+big", "+new", "-big", "+new", "-new"])
+
+    def test_sent_back_it_gives_up_when_its_chat_is_gone(self):
+        chat = subprocess.Popen(["sleep", "2.5"])
+        threading.Thread(target=chat.wait, daemon=True).start()
+        rc, told, took = self.sent_back(chat=chat.pid)
+        self.assertEqual((rc, len(told), took < 5.5, "-new" in self.lines()), (125, 1, True, False))
+        self.assertIn('"new"', told[0])
+        self.assertIn("the chat that started it is gone", told[0])
+
+    def test_sent_back_it_gives_up_after_the_longest_time(self):
+        rc, told, took = self.sent_back(most=3)
+        self.assertEqual((rc, len(told), 2.9 < took < 5.5, "-new" in self.lines()), (125, 1, True, False))
+
+    def test_a_type_check_that_states_a_long_limit_goes_in(self):
+        self.spawn(self.job, self.a, "big", 3)
+        self.assertTrue(until(lambda: "+big" in self.lines()))
+        cmd = [*self.cmd("tsc")[:2], f"echo +tsc >> {self.log}", "npx", "tsc", "--noEmit"]
+        slots.run_in_slot(self.a.root, "heavy", cmd, cfg=load_config(self.a.root), label="type check", max_hold=20 * 60)
+        self.assertEqual(self.lines(), ["+big", "+tsc"])
+
+    def test_scripts_keep_their_names(self):
+        name = slots.run_name
+        self.assertEqual(name(["bash", "/tmp/s1/pages.sh", "7"]), "bash pages.sh")
+        self.assertNotEqual(name(["bash", "-c", "cd /a/web && node one.mjs"]), name(["bash", "-c", "cd /a/web && node two.mjs"]))
+        self.assertEqual(name(["npx", "tsc", "--noEmit", "-p", "/wt/T-1/web"]), name(["npx", "tsc", "--noEmit", "-p", "/wt/T-2/web"]))
 
     def test_a_job_that_asks_for_a_long_time_is_not_short(self):
         self.spawn(self.job, self.a, "big", 3)
@@ -363,7 +421,8 @@ class WhereTheTimeWent(Repo):
         t = lambda m: (base + _dt.timedelta(minutes=m)).astimezone(_dt.timezone.utc).isoformat()  # noqa: E731
         recs = [{"session": "s", "subagent": False, "ts": t(m)} for m in (0, 4, 8, 60, 62)]
         with mock.patch.object(worktime.time, "time", lambda: base.timestamp()):
-            worktime.note(project="a", secs=600, wait=1200)
+            worktime.note(project="a", secs=540, wait=600)
+            worktime.note(project="a", secs=60, wait=600)
             worktime.note(project="b", secs=999, wait=999)
         events = [{"ts": t(0), "kind": "gate_failed", "tickets": ["T-1"]}, {"ts": t(30), "kind": "merged", "tickets": ["T-1"]},
                   {"ts": t(20), "kind": "main_check_red"}, {"ts": t(50), "kind": "main_check_green"}]
@@ -375,8 +434,8 @@ class WhereTheTimeWent(Repo):
         with mock.patch("agentrykit.tokens.scan", lambda *a, **kw: recs), \
                 mock.patch("agentrykit._ccommon.read_events", lambda *a, **kw: events):
             d = worktime.day(self.root, "a", self.cfg, date)
-        self.assertEqual(d, {"built": 600, "tests": 600, "slot": 1200, "person": 1800, "red": 3000})
-        self.assertEqual(worktime.line("a", d), "a: built 0.2 h, tests 0.2 h, waited for a test slot 0.3 h, "
+        self.assertEqual(d, {"built": 600, "tests": 600, "slot": 1200, "quick": [1, 600], "person": 1800, "red": 3000})
+        self.assertEqual(worktime.line("a", d), "a: built 0.2 h, tests 0.2 h, waited for a test slot 0.3 h (of it 0.2 h before 1 runs of a minute or less), "
                                                 "waited for a person 0.5 h, red until repaired 0.8 h")
 
     def test_a_run_that_still_waits_counts_up_to_now(self):

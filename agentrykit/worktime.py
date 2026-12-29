@@ -15,6 +15,7 @@ from pathlib import Path
 
 GAP_SEC = 300
 KEEP_DAYS = 60
+QUICK_SEC = 60
 
 
 def _home() -> Path:
@@ -105,7 +106,8 @@ def _red(events: list[dict], end: float) -> list[tuple[float, float]]:
 
 
 def day(root: Path, name: str, cfg: dict, date: _dt.date) -> dict:
-    """{built, tests, slot, person, red}: seconds of `date` (local midnight to midnight, or now)."""
+    """{built, tests, slot, person, red}: seconds of `date` (local midnight to midnight, or now); `quick`: how many
+    runs took a minute or less, and how long those waited."""
     from agentrykit import tokens
     from agentrykit._ccommon import read_events
     start = _dt.datetime.combine(date, _dt.time()).astimezone()
@@ -127,7 +129,8 @@ def day(root: Path, name: str, cfg: dict, date: _dt.date) -> dict:
     from agentrykit import slots                    # those still waiting now count too; on a past day there are none
     queue = slots._machine_waiters(slots.machine_dir()) if b >= time.time() - 60 else []
     still = sum(max(0.0, b - max(float(w["ts"]), a)) for w in queue if w.get("project") == name)
-    return {"built": _built([s for s in stamps if a <= s[1] < b]),
+    quick = [float(r.get("wait") or 0) for r in turns if 0 < float(r.get("secs") or 0) <= QUICK_SEC]
+    return {"quick": [len(quick), sum(quick)], "built": _built([s for s in stamps if a <= s[1] < b]),
             "tests": sum(float(r.get("secs") or 0) for r in turns) + cloud,
             "slot": sum(float(r.get("wait") or 0) for r in turns) + still,
             "person": _union(waits, a, b), "red": _union(_red(events, b), a, b)}
@@ -135,7 +138,8 @@ def day(root: Path, name: str, cfg: dict, date: _dt.date) -> dict:
 
 def line(name: str, d: dict) -> str:
     h = lambda k: f"{d[k] / 3600:.1f} h"  # noqa: E731
-    return (f"{name}: built {h('built')}, tests {h('tests')}, waited for a test slot {h('slot')}, "
+    return (f"{name}: built {h('built')}, tests {h('tests')}, waited for a test slot {h('slot')} "
+            f"(of it {d['quick'][1] / 3600:.1f} h before {d['quick'][0]} runs of a minute or less), "
             f"waited for a person {h('person')}, red until repaired {h('red')}")
 
 

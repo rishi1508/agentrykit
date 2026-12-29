@@ -50,6 +50,10 @@ class Base(unittest.TestCase):
         p = mock.patch.object(L, "hungriest", lambda now=None: self.top)
         p.start()
         self.addCleanup(p.stop)
+        self.stall = None                                    # the chat whose run stalls most; never this machine's
+        p = mock.patch.object(L, "stalled", lambda: self.stall)
+        p.start()
+        self.addCleanup(p.stop)
 
     def tearDown(self):
         if self._env is None:
@@ -64,6 +68,24 @@ class Base(unittest.TestCase):
     def mem(self, gb, now, some=0.0, full=0.0, disk=100):
         return WD.memguard(self.root, self.cfg, meminfo=meminfo(self.d, gb), psi=psi(self.d, some, full),
                            disk_gb=disk, now=now)
+
+
+class WhoStalls(unittest.TestCase):
+    def test_the_group_that_stalls_most_names_the_chat(self):
+        me, real = os.getpid(), L.stalled
+        with tempfile.TemporaryDirectory() as t:
+            for name, share, pids in (("", 30, ""), ("quiet", 0, "1"), ("run", 30.5, str(me)), ("some", 3, "1")):
+                d = Path(t) / name
+                d.mkdir(exist_ok=True)
+                (d / "memory.pressure").write_text(f"some avg10=40.00 avg60=0.00\nfull avg10={share:.2f} avg60=0.00\n")
+                (d / "cgroup.procs").write_text(pids)
+            with mock.patch.object(L, "_projects", lambda: [("P", "p-1", "/p")]), \
+                    mock.patch.object(L, "_procs_linux", lambda ps: ({me: (1, ["P", "Dev"])}, {})), \
+                    mock.patch.object(L, "_pss", lambda pid: 5), mock.patch.object(L, "_program", lambda pid: "x.py"):
+                self.assertEqual(real(t), {"project": "P", "root": "/p", "chat": "Dev", "program": "x.py", "share": 30.5})
+            with mock.patch.object(L, "_projects", lambda: []), \
+                    mock.patch.object(L, "_procs_linux", lambda ps: ({me: (1, None)}, {})):
+                self.assertIsNone(real(t))
 
 
 class MemGuard(Base):
@@ -115,6 +137,28 @@ class MemGuard(Base):
         out = WD.memguard(self.root, self.cfg, meminfo=str(self.d / "nope"), psi=str(self.d / "nope"), disk_gb=100,
                           now=3000)
         self.assertEqual(out, ["unreadable"])
+
+    def test_a_stall_of_one_run_is_told_to_its_project_only(self):
+        os.environ.pop("AGENTRYKIT_STATE_DIR")
+        other = self.d / "other"
+        other.mkdir()
+
+        def both(gb, now, full):
+            a = self.mem(gb, now, full=full)
+            return a, WD.memguard(other, self.cfg, meminfo=meminfo(self.d, gb), psi=psi(self.d, 0, full), disk_gb=100,
+                                  now=now)
+        self.stall = {"project": "o", "root": str(other), "chat": "Dev", "program": "paint.py", "share": 30.0}
+        both(20, 1000, 30)
+        self.assertEqual(both(20, 1020, 30), ([], ["psi-run"]))
+        self.assertIn("paint.py", CH.read(other, limit=9)[-1]["body"])
+        self.assertEqual(both(20, 1700, 30), ([], []))              # half an hour between two of them
+        self.assertEqual(both(20, 2100, 0), ([], []))
+        self.assertEqual(both(20, 2500, 0), ([], []))               # nobody hears "back to normal" either
+        both(20, 3000, 60)
+        self.stall["share"] = 20.0                                  # not most of it: the machine's own alarm
+        self.assertEqual(both(20, 3020, 60), (["psi"], ["psi"]))
+        self.stall["share"] = 60.0
+        self.assertIn("psi", both(6, 3640, 60)[0])                  # little memory left: everybody
 
     def test_disk_alarm_is_separate_with_hysteresis(self):
         self.assertEqual(self.mem(20, 1000, disk=7), ["disk-crit"])

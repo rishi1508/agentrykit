@@ -32,12 +32,13 @@ Every `home.tick_sec` (projects.toml [home], default 30) one pass:
    `_home/digest.md` is rebuilt from each project's board notes, merge and main-check events and alerts since the
    last digest.
 9. Stall alarm: when a message has waited for Home's main chat `[home] stall_alarm_min` (15; 0 = never),
-   the owner gets a Slack DM (`_home/slack-outbox/`, owner_note) naming the refusal, any dialog on its screen and every waiting message; again every `[home] stall_realert_min` (120; 0 = once) while it stays stuck.
-10. Never block (agentrykit/stallguard.py): a question open 10 min in Home or a project's top chat with no key
-    from the owner is cancelled (announced, Esc, the chat told to take its default); a queue untaken 10 min, or such a
-    question, is one Slack alert to the owner (the slack-outbox; Home's own queue has its own alarm, below); after
-    the laptop slept every queue is delivered and the watchers restart.
-11. Login (agentrykit/loginguard.py): a Claude login that ran out is said once (Slack and Home), and once when
+   the owner is asked on Slack, in two plain sentences, to clear what is on its screen (ownernote.py); once
+   more after `[home] stall_realert_min` (120; 0 = once).
+10. Never block (agentrykit/stallguard.py): a question open in a project's top chat is told to Home at
+    once; the chat's own question (never a permission) is cancelled after 10 min without a key from the owner
+    (announced, Esc, the chat told to take its default); after the laptop slept every queue is delivered and the
+    watchers restart.
+11. Login (agentrykit/loginguard.py): a Claude login that ran out is said once (Slack and Home), and to Home when
     it is back; until then the "work is stuck" and "silent" lines of the projects that wait for it are not sent.
 
 `should_start` and `is_idle` are pure functions of a snapshot dict (see `snapshot`), tested with fake
@@ -268,7 +269,7 @@ def is_idle(snap: dict, prev: dict | None, now: _dt.datetime) -> bool:
 TIMER_SOON_MIN = 15        # a chat whose own timer is due this soon is not closed for being idle
 
 
-def _timers(s: dict, prev: dict | None, now: _dt.datetime, running: bool) -> list[dict]:
+def _timers(s: dict, prev: dict | None, now: _dt.datetime, running: bool, lost: list[str] | None = None) -> list[dict]:
     """The top chat's own timers still to come (chattimers.pending). A closed chat sets none, so they are read once,
     when it is first seen closed, and kept in the ticker's state. One that came due after the chat's last sign of
     life is still to come; not on the very first look at a project, where it may be weeks old."""
@@ -284,7 +285,35 @@ def _timers(s: dict, prev: dict | None, now: _dt.datetime, running: bool) -> lis
     if f is None:
         return []
     alive = _dt.datetime.fromtimestamp(f.stat().st_mtime, _dt.timezone.utc)
-    return CT.pending(f, alive if not running and (prev or {}).get("running") else now)
+    return CT.pending(f, alive if not running and (prev or {}).get("running") else now, lost)
+
+
+EXIT_DIALOG = "Background work is running"      # what Claude Code asks after /exit when timers or jobs would end with it
+_CRON = re.compile(r"(?<![\w*/,-])(?:[\d*][\d*/,-]*[ \t]+){4}[\d*][\d*/,-]*(?![\w*/,-])")
+
+
+def _unknown_timers(screen: str, timers: list[dict]) -> list[str]:
+    """Timers the exit dialog names that `timers` does not have: a form the transcript reader doesn't know."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", screen or "")
+    if EXIT_DIALOG not in text:
+        return []
+    known = {" ".join(str(t.get("cron", "")).split()) for t in timers}
+    found = [" ".join(m.group().split()) for m in _CRON.finditer(text[text.rindex(EXIT_DIALOG):])]
+    return [f"timer {c}" for c in dict.fromkeys(found) if c not in known]
+
+
+def _keep_open(s: dict, prev: dict | None, cur: dict, lost: list[str], what: str) -> str:
+    """The chat stays open because closing it would lose a timer: told to the main chat once per reason."""
+    cur["kept_open"] = lost
+    if (prev or {}).get("kept_open") == lost:
+        return ""
+    from agentrykit import home as H
+    line = f"{s['name']}: {s['top_name']} is idle but stays open, closing it would lose {', '.join(lost)}"
+    try:
+        H.say(f"{line}. {what}", "ak home tick")
+    except Exception as e:  # noqa: BLE001 - said in the log, the pass goes on
+        line += f" (telling the main chat failed: {e})"
+    return line
 
 
 def _due(timers: list[dict], by: _dt.datetime) -> list[dict]:
@@ -407,11 +436,15 @@ def _stuck_alert(key: str, name: str, top: str, now: _dt.datetime, prev: dict | 
     if t is None or waited < STUCK_ALERT_SEC or cur["stuck_alerted"] == since:
         return ""
     cur["stuck_alerted"] = since
+    from agentrykit import watcher as W
+    why = str(oldest[1].get("why") or "the chat is not running")
+    if why == W.QUESTION_OPEN:      # stallguard names the question itself
+        return ""
     mins = int(waited // 60)
     path = home_dir() / "outbox" / key / oldest[0]
     try:
         H.say(f"{len(waiting)} message(s) for {name} ({top or 'its chat'}) have waited {mins} min and were not "
-              f"typed (its input line was never empty, or the chat is not running); they sit in {path}. The ticker "
+              f"typed ({why}); they sit in {path}. The ticker "
               f"keeps trying every pass.", "ak")
     except Exception as e:  # noqa: BLE001 - say it in the tick log, keep ticking
         return f"{name}: {len(waiting)} message(s) stuck {mins} min; telling the main chat failed: {e}"
@@ -450,17 +483,31 @@ def _tell_senders(msgs: list[dict], mins: int) -> None:
             continue
 
 
+def _home_owner_text(name: str, why: str, screen: str) -> str:
+    """What only the owner can clear on Home's screen, in plain words; "" = nothing for the owner to do."""
+    from agentrykit import watcher as W
+    if W.pending_prompt(screen):
+        return f"{name}'s chat is waiting for your answer to a question on its screen. Please answer it at the computer."
+    if why.startswith("the owner used this pane") or why in ("the pane is gone", "the chat is mid-turn"):
+        return ""
+    if "copy-mode" in why:
+        return f"{name}'s chat is scrolled back and takes no messages. Please press q in its window at the computer."
+    if W.read_screen(screen)["draft"]:
+        return (f"{name}'s chat takes no messages because a text on its input line was never sent. "
+                "Please send it or clear it at the computer.")
+    return f"{name}'s chat takes no messages at the moment. Please look at its window at the computer."
+
+
 def _home_stall_alarm(now: _dt.datetime) -> str:
-    """Home can sit for hours on its own question dialog, every queued message refused as "an unsent
-    draft", and nobody knows. So when the oldest message waiting for Home's main chat has waited `[home]
-    stall_alarm_min` awake minutes, DM the owner through the Slack outbox (`_home/slack-outbox/`, read by
-    a Slack listener if one is set up): Home itself cannot be told, it is the stuck chat. One DM is
-    easily missed while a draft holds the line and messages pile up behind it, so while the same message
-    still waits, DM again every `[home] stall_realert_min` (120) awake minutes, and every DM lists what waits, so
-    the owner reads the messages in Slack meanwhile (a draft is never typed over; they stay queued). Remembered in
-    `_home/home-stall.json` ({at: that message's "at", alarmed, count}); no outbox dir: the tick log only."""
+    """Home can sit for hours on its own question dialog or an unsent draft, every queued message refused, and
+    nobody knows. So when the oldest message waiting for Home's main chat has waited `[home] stall_alarm_min` awake
+    minutes, the owner is asked on Slack to clear what is there: Home itself cannot be told, it is the stuck chat.
+    Two plain sentences, only when there is something for the owner to do, never what waits; once more after
+    `[home] stall_realert_min` (120) awake minutes, then no more. The projects whose messages wait hear it too.
+    Remembered in `_home/home-stall.json` ({at: that message's "at", alarmed, count})."""
     from agentrykit import home as H
     from agentrykit import projects as PJ
+    from agentrykit import ownernote as ON
     from agentrykit import stallguard as SG
     limit = R.home_value("stall_alarm_min")
     msgs = PJ.outbox(H.OUTBOX_KEY).get(H.OUTBOX_ROLE, [])
@@ -480,39 +527,29 @@ def _home_stall_alarm(now: _dt.datetime) -> str:
         return ""
     again = told == since
     gap = SG.realert_sec()
-    if again and (not gap or last is None or awake(last.timestamp(), now.timestamp()) < gap):
+    if again and (int(prev.get("count", 0)) >= HOME_ALARMS or not gap or last is None
+                  or awake(last.timestamp(), now.timestamp()) < gap):
         return ""
+    screen = ""
+    try:
+        from agentrykit import chatpane as CP
+        from agentrykit import watcher as W
+        pane = CP.home_pane()
+        screen = W._capture(pane["pane"]) if pane and not pane["dead"] else ""
+    except Exception:  # noqa: BLE001 - the alarm goes out without the screen
+        pass
     n = int(prev.get("count", 0)) + 1 if again else 1
     util.atomic_write(f, json.dumps({"at": since, "alarmed": _iso(now), "count": n}) + "\n")
     mins = int(waited // 60)
     if not again:
         _tell_senders(msgs, mins)
-    name = H.assistant_name() or "Home"
-    seen = ""
-    try:            # a dialog on the chat (AskUserQuestion, a permission) is why keys are refused: name it
-        from agentrykit import chatpane as CP
-        from agentrykit import watcher as W
-        pane = CP.home_pane()
-        q = W.pending_prompt(CP.capture(pane["pane"])) if pane and not pane["dead"] else None
-        seen = f' Its screen shows a question waiting for your answer: "{q[:300]}".' if q else ""
-    except Exception:  # noqa: BLE001 - the alarm goes out without the screen
-        pass
-    head = (f"{'Still: ' if again else ''}{name} (Home's main chat) has taken no message for {mins} min (since "
-            f"{t.astimezone():%d %b %H:%M}): {len(msgs)} wait"
-            f"{' (last refusal: ' + str(oldest.get('why')) + ')' if oldest.get('why') else ''}.{seen} "
-            f"Nothing is typed over your text: they stay queued and go in once its input line is clear. "
-            f"Open the agentrykit-home tmux session and send, clear or answer what is there."
-            f"{f' Next reminder in {int(gap // 60)} min while stuck.' if gap else ''} "
-            f"Queue: {home_dir() / 'outbox' / H.OUTBOX_KEY / H.OUTBOX_ROLE}\nWaiting:\n")
-    text = head + SG.waiting_list(msgs, max(200, 3000 - len(head)))
-    box = home_dir() / "slack-outbox"
-    if not box.is_dir():
-        return f"main chat: {len(msgs)} message(s) stuck {mins} min; no slack-outbox to tell the owner"
-    stamp = int(now.timestamp())
-    util.atomic_write(box / f"home-stall-{stamp}.json",
-                      json.dumps({"id": f"home-stall-{stamp}", "kind": "owner_note", "text": text[:3000]},
-                                 ensure_ascii=False) + "\n", mode=0o600)
-    return f"main chat: {len(msgs)} message(s) stuck {mins} min; DMed the owner{f' (reminder {n})' if again else ''}"
+    text = _home_owner_text(H.assistant_name() or "Home", str(oldest.get("why") or ""), screen)
+    why = ON.send("home-stall", text, now.timestamp()) if text else "nothing the owner could do"
+    return (f"main chat: {len(msgs)} message(s) stuck {mins} min; "
+            + (why if why else f"asked the owner on Slack{f' (reminder {n})' if again else ''}"))
+
+
+HOME_ALARMS = 2          # per stall: the first one and one reminder
 
 
 HOME_FLUSH_SEC = 1.0     # between passes, a waiting Home message is tried this often
@@ -557,6 +594,11 @@ def _start(root: Path) -> list[str]:
 def _send_exit(pane: str) -> bool:
     from agentrykit import watcher as W
     return W.send_exit(pane)       # refuses over a draft, mid-turn, in copy-mode or with a dialog open
+
+
+def _screen(pane: str) -> str:
+    from agentrykit import watcher as W
+    return (W._capture(pane) or "") if pane else ""
 
 
 def _window_of(pane: str) -> str:
@@ -675,14 +717,21 @@ def _tick(now: _dt.datetime | None = None, *, dry_run: bool = False) -> list[str
         pane = s["top_pane"]
         closing = (prev or {}).get("closing")
         if closing:                         # /exit went out on an earlier pass: finish the close
-            if now - (_parse(closing.get("at")) or now) >= _dt.timedelta(seconds=EXIT_GRACE_SEC):
+            over = now - (_parse(closing.get("at")) or now) >= _dt.timedelta(seconds=EXIT_GRACE_SEC)
+            lost = _unknown_timers(_screen(closing.get("pane", "")), closing.get("timers", [])) if over and pane else []
+            if lost and not dry_run:
+                did.append(_keep_open(s, prev, cur, lost, "Its exit dialog is still on the screen: \"stay\" there keeps "
+                                                          "the timer, \"exit\" ends it. The kit presses no key there."))
+                subprocess.run(["tmux", "-u", "set-option", "-w", "-u", "-t", closing.get("window", ""), "@ak_closing"],
+                               capture_output=True)
+            elif over:
                 did.append(f"{s['name']}: closed {s['top_name']} (idle)")
                 if not dry_run:
                     _kill_window(closing.get("window", ""))
                 cur["running"] = False
             else:
                 cur["closing"] = closing
-                cur["running"] = True
+                cur["running"] = s["closing"] = True
             st[key] = cur
             continue
         if watcher_down(s) and (pane or not should_start(s, slots.get(key, 0), prev)):   # a start brings it anyway
@@ -698,12 +747,20 @@ def _tick(now: _dt.datetime | None = None, *, dry_run: bool = False) -> list[str
                 n = s["outbox"] if dry_run else _deliver_outbox(key, s["top_role"], pane, Path(s["root"]))
                 if n:
                     did.append(f"{s['name']}: typed {n} waiting message(s) into {s['top_name']}")
-            if is_idle(s, prev, now) and not s["outbox"] and not _due(
-                    _timers(s, prev, now, True), now + _dt.timedelta(minutes=TIMER_SOON_MIN)):
+            idle, lost = is_idle(s, prev, now) and not s["outbox"], []
+            timers = _timers(s, prev, now, True, lost) if idle else []
+            if (prev or {}).get("kept_open") and not lost and idle:
+                lost = _unknown_timers(_screen(pane), timers)       # its exit dialog is still open
+            if lost:
+                line = "" if dry_run else _keep_open(s, prev, cur, lost, "Set the timer again there, or close the chat yourself.")
+                if line:
+                    did.append(line)
+            elif idle and not _due(timers, now + _dt.timedelta(minutes=TIMER_SOON_MIN)):
                 window = "" if dry_run else _window_of(pane)
                 if dry_run or (window and _send_exit(pane)):
                     did.append(f"{s['name']}: {s['top_name']} idle {s['idle_close_min']:g} min, sent /exit")
-                    cur["closing"] = {"pane": pane, "window": window, "at": _iso(now)}
+                    cur["closing"] = {"pane": pane, "window": window, "at": _iso(now), "timers": timers}
+                    s["closing"] = True               # stallguard: the exit dialog is the kit's own
                     subprocess.run(["tmux", "-u", "set-option", "-w", "-t", window, "@ak_closing", "1"],
                                    capture_output=True)   # the watcher must not bring it back in place
             cur["active_at"] = _iso(active_at(s, prev, now))

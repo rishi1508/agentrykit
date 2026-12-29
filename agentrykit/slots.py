@@ -48,13 +48,14 @@ import sys
 import time
 from pathlib import Path
 
-from agentrykit import nightly, procfs
+from agentrykit import dayrules, nightly, procfs
 
 from agentrykit._ccommon import (cfg_get, file_lock, iso, load_config, log_event, mem_available_gb,
                                  repo_root, state_dir)
 from agentrykit.sleepclock import awake
 
 KINDS = ("gate", "heavy", "browser", "emulator")
+IN_LINE = ("heavy", "browser")      # job kinds that take a place in the machine's line
 POLL = 0.25
 
 
@@ -485,12 +486,15 @@ def acquire(root: Path, kind: str, cfg: dict | None = None, *, priority: int = 0
             os.close(fd)
 
 
-def _note_pgid(root: Path, kind: str, idx: int, pgid: int) -> None:
-    """Add the command's process group to the slot note (nice_others renices it while a gate runs)."""
+def _note_pgid(root: Path, kind: str, idx: int, pgid: int, max_hold: float | None = None) -> None:
+    """Add the command's process group to the slot note (nice_others renices it while a gate runs), and how long the
+    job may take, in seconds, for `ak slot status`."""
     info = _kind_dir(root, kind) / f"slot-{idx}.json"
     try:
         d = json.loads(info.read_text())
         d["pgid"] = pgid
+        if max_hold:
+            d["max_hold"] = max_hold
         info.write_text(json.dumps(d))
     except (OSError, ValueError):
         pass
@@ -599,10 +603,11 @@ def _ended_by_signal():
 
 def run_in_slot(root: Path, kind: str, cmd: list[str] | str, *, cfg: dict | None = None,
                 priority: int = 0, label: str = "", wait_max: float | None = None,
-                max_hold: float | None = None, cwd: str | None = None, full: bool | None = None, replace: bool = False) -> int:
+                max_hold: float | None = None, cwd: str | None = None, full: bool | None = None, replace: bool = False,
+                since: float = 0, back: bool = False) -> int:
     """`full`: a whole test suite, held to [home] full_test_hours; None = told by the command, already allowed.
     A ticket waits once for the machine's slot: a second run of it is refused, `replace` ends the older one and
-    takes its place."""
+    takes its place. `since`: it is in the queue since then; `back`: the short lane sent it back."""
     cfg = cfg if cfg is not None else load_config(root)
     asked = max_hold or 0
     if max_hold is None:
@@ -615,12 +620,21 @@ def run_in_slot(root: Path, kind: str, cmd: list[str] | str, *, cfg: dict | None
     if not ticket and (named := re.match(rf"(?:T|{re.escape(ticket_key(cfg))})-\d+\b", label)):    # a label that starts with one
         ticket = named.group()
     ticket = norm_id(ticket) if ticket else ""
-    narrow = nightly.is_named_tests(cmd)
-    long = asked > SHORT_MAX_SEC            # the job says itself that it is not short
-    lane = {"done": {}} if kind != "heavy" or long or nightly.is_full(cfg, cmd) else short_lane(
-        root, cfg, f"{cfg_get(cfg, 'project.name', '') or root.name}: {_what(cmd, files=narrow)}", kind, narrow)
-    since = 0.0
-    if ticket and kind == "heavy" and one_heavy() and not in_turn() and (
+    # a job that says it needs long is not short before it proved so; a type check says it out of habit
+    narrow = is_type_check(cmd) or nightly.is_named_tests(cmd) and asked <= SHORT_MAX_SEC
+    what = f"{cfg_get(cfg, 'project.name', '') or root.name}: {run_name(cmd)}"
+    lane = {"what": what, "done": {}} if kind not in IN_LINE or nightly.is_full(cfg, cmd) else short_lane(root, cfg, what, kind, narrow)
+    trial = lane.pop("trial", 0)            # seconds it may take in the short lane while nothing shows that it is short
+    stopped = False
+    tree = _tree(cwd)
+    if "done" in lane and not shell:
+        lane["done"].update(key=dayrules.key(cmd))
+    patient = False
+    if kind != "gate" and not os.environ.get("AK_GATE") and not dayrules.night_item() and (most := dayrules.wait_max_sec()):
+        patient = wait_max is None or wait_max >= most      # the day's limit, not one the caller set
+        wait_max = most if patient else wait_max
+    since = since or time.time()
+    if ticket and kind in IN_LINE and one_heavy() and not in_turn() and (
             old := waiting_for(cfg_get(cfg, "project.name", "") or root.name, ticket)):
         waits = f"{ticket} already waits for the slot since {time.strftime('%H:%M', time.localtime(float(old['ts'])))} ({old.get('label', '')[:80]})"
         if not replace:
@@ -631,9 +645,9 @@ def run_in_slot(root: Path, kind: str, cmd: list[str] | str, *, cfg: dict | None
             os.kill(int(old["pid"]), signal.SIGTERM)
         since = float(old["ts"])
         print(f"ak slot: {waits}; ended, this one takes its place", file=sys.stderr)
-    turn = (heavy_turn(root, cfg, label, since=since, tree=_tree(cwd), kind=kind, tickets=[ticket] if ticket else [], wait_max=wait_max,
-                       lane=lane)
-            if kind == "heavy" else contextlib.nullcontext())
+    turn = (heavy_turn(root, cfg, label, since=since, tree=tree, kind=kind, tickets=[ticket] if ticket else [], wait_max=wait_max,
+                       lane=lane, patient=patient, over=_over(since) if back and patient else None)
+            if kind in IN_LINE else contextlib.nullcontext())
     asked = time.monotonic()
     proc = None
     try:
@@ -641,20 +655,25 @@ def run_in_slot(root: Path, kind: str, cmd: list[str] | str, *, cfg: dict | None
         # the short lane runs beside a heavy job that may hold the project's slot, so it takes the number after them
         # so does the project's second run at a time, when its first one holds the project's only slot
         with _ended_by_signal(), turn as mine, contextlib.nullcontext(slot_count(cfg, kind) + mine - SHORT) if is_short(mine) \
-                else contextlib.nullcontext(slot_count(cfg, kind) + SHORT_BESIDE) if mine is not None \
+                else contextlib.nullcontext(slot_count(cfg, kind) + SHORT_BESIDE) if mine is not None and kind == "heavy" \
                 and len(holders(root, kind)) >= slot_count(cfg, kind) else acquire(
                 root, kind, cfg, priority=priority, label=label, mem_floor_gb=None if mine is None else 0,
-                wait_max=None if wait_max is None else max(0, wait_max - (time.monotonic() - asked))) as idx:
+                wait_max=None if wait_max is None else max(60 if patient else 0, wait_max - (time.monotonic() - asked))) as idx:
             if full and (why := nightly.refusal(root, cfg, suite=_what(cmd))):     # another one ran while this waited
                 print(f"ak slot: not run: {why}", file=sys.stderr)
                 return 3
+            if dayrules.day_began():
+                print("ak slot: not run: the day began while it waited; it stays on the night list", file=sys.stderr)
+                return 3
+            here = dayrules.tree_state(tree)
             t0 = time.monotonic()
+            trial = trial if is_short(mine) and (not max_hold or trial < max_hold) else 0
             apart = own_share(cmd) if kind == "heavy" else None
             proc = subprocess.Popen(apart or cmd, shell=shell and not apart, cwd=cwd, start_new_session=True,
                                     env={**os.environ, **slot_env(cfg, kind, idx),
                                          **({} if mine is None else turn_env()),
                                          **(short_env() if is_short(mine) else {})})
-            _note_pgid(root, kind, idx, proc.pid)
+            _note_pgid(root, kind, idx, proc.pid, max_hold)
             if not os.environ.get("AK_GATE"):               # inside a gate: the gate's own nice value (limits.gate_nice)
                 with contextlib.suppress(OSError):
                     os.setpriority(os.PRIO_PGRP, proc.pid, 19)
@@ -668,10 +687,18 @@ def run_in_slot(root: Path, kind: str, cmd: list[str] | str, *, cfg: dict | None
                 with contextlib.suppress(ValueError):  # not main thread
                     old[s] = signal.signal(s, _forward)
             try:
-                rc = _wait_held(root, proc, kind, idx, label, t0, max_hold,
-                                float(cfg_get(cfg, "limits.hold_grace_min", 0) or 0) * 60)
+                if trial:
+                    try:
+                        rc = proc.wait(timeout=trial)
+                    except subprocess.TimeoutExpired:
+                        rc, stopped = None, True
+                        lane["done"]["stopped"] = True
+                        _kill_group(proc)
+                else:
+                    rc = _wait_held(root, proc, kind, idx, label, t0, max_hold,
+                                    float(cfg_get(cfg, "limits.hold_grace_min", 0) or 0) * 60)
                 lane.get("done", {})["rc"] = 124 if rc is None else rc
-                if rc is None:
+                if rc is None and not stopped:
                     return 124
             except KeyboardInterrupt:
                 return 130
@@ -680,11 +707,27 @@ def run_in_slot(root: Path, kind: str, cmd: list[str] | str, *, cfg: dict | None
                     signal.signal(s, h)
                 # leader done or not, sweep anything left in its group (our own PIDs only)
                 _kill_group(proc, grace=0 if proc.poll() is not None else 5.0)
-            if full and 0 <= rc < 124:
+                if "done" in lane:      # files that changed while it ran: its result is no commit's
+                    lane["done"].update(here if dayrules.tree_state(tree) == here else {**here, "unsaved": -1})
+                    if not shell:
+                        lane["done"]["exact"] = dayrules.exact(cmd, cwd or os.getcwd(), tree)
+                if dayrules.limit_sec() and dayrules.is_day() and time.monotonic() - t0 > dayrules.limit_sec():
+                    log_event(root, "day_run_long", label=label[:200], secs=round(time.monotonic() - t0))
+            if full and rc is not None and 0 <= rc < 124:
                 nightly.record(root, cfg, suite=_what(cmd))
-            return rc
+            if rc == 0 and not shell and kind != "gate" and os.path.realpath(cwd or os.getcwd()) == os.path.realpath(tree) \
+                    and dayrules.tree_state(tree) == here:
+                from agentrykit import maincheck
+                maincheck.outside(root, cfg, cmd, tree, here, round(time.monotonic() - t0))
+            if not stopped:
+                return rc
     except NoSlot as e:
-        print(f"ak slot: {e}", file=sys.stderr)
+        print(f"ak slot: not run: {e}. It gave its place up; go on with other work and start it again later", file=sys.stderr)
+        if back and patient:
+            from agentrykit import sweep
+            with contextlib.suppress(Exception):        # the exit code says it too
+                sweep.tell_top(root, cfg, f"The test run \"{label}\" gave up its place in the queue without a full turn: {e}. "
+                                          "The short lane had stopped it as too long. Start it again if it is still needed.")
         return 125
     except _Ended as e:
         if proc is None:        # an empty log would look like a pass
@@ -692,6 +735,33 @@ def run_in_slot(root: Path, kind: str, cmd: list[str] | str, *, cfg: dict | None
         else:                   # between its start and its own handlers
             _kill_group(proc)
         return 128 + e.args[0]
+    print(f"ak slot: stopped after {trial / 60:g} min, too long for the short lane; it starts again from the beginning in the "
+          "normal line", file=sys.stderr)
+    return run_in_slot(root, kind, cmd, cfg=cfg, priority=priority, label=label, wait_max=wait_max, max_hold=max_hold, cwd=cwd,
+                       full=full, replace=replace, since=since, back=True)
+
+
+BACK_SEC = 4 * 3600     # a run the short lane sent back waits at most this long for its full turn
+
+
+def _over(since: float):
+    """A run the short lane sent back is not held to the waiting limit. Instead: a function that says why it gives
+    up after all ("" = it waits on)."""
+    pid = os.environ.get("CLAUDE_PID", "")      # the chat's own process; a run started in a terminal has none
+    seen = 0.0
+
+    def why() -> str:
+        nonlocal seen
+        if pid.isdigit():
+            try:
+                now = procfs.age(pid)
+            except (OSError, ValueError, IndexError):
+                now = -1.0
+            if now < seen:                      # it ended, or its number went to a younger process
+                return "the chat that started it is gone"
+            seen = now
+        return f"it waited {BACK_SEC / 3600:g} hours" if awake(since) > BACK_SEC else ""
+    return why
 
 
 # ---------------------------------------------------------------- machine-wide gate slots
@@ -805,20 +875,22 @@ SHORT_WORKERS = 2
 def short_lane(root: Path, cfg: dict, what: str, kind: str = "", narrow: bool = False) -> dict:
     """machine_gate's `what` and `short` for a job. Short = its last successful run took at most
     `[home] short_lane_min` and none since then took longer; without a successful run it waits in the normal line.
-    `narrow` (it names its test files): one that never ran may go in once, however that ends."""
+    `narrow` (it names its test files, or is a type check): it may go in while no run of it was too long, red ones
+    before it or not, with `trial` seconds to finish; stopped there it is one that was too long."""
     from agentrykit import registry, worktime
     try:
         limit = int(registry.home_value("short_lane_min")) * 60
     except Exception:  # noqa: BLE001 - no readable registry: the default, off
         limit = 0
     if not limit or not one_heavy():
-        return {"what": what}
+        return {"what": what, "done": {}}
     # a red run that ended after seconds says nothing about the length; one that was too long does
-    mine = [r for r in worktime.rows(time.time() - 14 * 86400) if r.get("what") == what and (r.get("secs") or r.get("began"))]
-    last = next((r for r in reversed(mine) if r.get("secs") and (r.get("rc") == 0 or r["secs"] > limit)), None)
+    mine = [r for r in worktime.rows(time.time() - 14 * 86400) if r.get("what") == what and r.get("secs")]
+    too_long = lambda r: r["secs"] > limit or bool(r.get("stopped"))  # noqa: E731
+    last = next((r for r in reversed(mine) if r.get("rc") == 0 or too_long(r)), None)
     long_now = any(is_short(h["slot"]) and h.get("what") == what and _overstays(machine_dir(), h["slot"])
                    for h in _holders(machine_dir()))
-    if not (last["secs"] <= limit if last else narrow and not mine) or long_now:
+    if not (not too_long(last) if last else narrow) or long_now:
         return {"what": what, "done": {}}
 
     def closed() -> str:
@@ -829,7 +901,7 @@ def short_lane(root: Path, cfg: dict, what: str, kind: str = "", narrow: bool = 
             return f"a {busy_by} job is running"
         free, floor = mem_available_gb(), max(SHORT_FREE_GB, float(cfg_get(cfg, "limits.mem_floor_gb", 0) or 0))
         return f"{free:.1f} GB free, the short lane needs {floor:g}" if free is not None and free < floor else ""
-    return {"what": what, "short": closed, "done": {}}
+    return {"what": what, "short": closed, "done": {}, **({} if last else {"trial": limit})}
 
 
 def short_env() -> dict:
@@ -847,6 +919,23 @@ def _what(cmd: list[str] | str, files: bool = False) -> str:
         return " ".join(os.path.basename(w.rstrip("/")) for w in words if not re.fullmatch(r"-?[\d.]+", w))[:2000]
     return " ".join(os.path.basename(w) if i == 0 else w for i, w in enumerate(words)
                     if i == 0 or not re.search(r"[/\d]|\.\w+$", w))[:120]
+
+
+_TYPE_CHECK = re.compile(r"(^|[\s/'\"])(tsc|vue-tsc|mypy|pyright|type-?check)(?=$|[\s'\":;])")
+
+
+def is_type_check(cmd: list[str] | str) -> bool:
+    return bool(_TYPE_CHECK.search(cmd if isinstance(cmd, str) else " ".join(cmd)))
+
+
+def run_name(cmd: list[str] | str) -> str:
+    """The name a run is remembered by. A shell's text and scripts keep theirs, or every one is just "bash" and one long
+    run speaks for all of them."""
+    from agentrykit import nightly
+    if nightly.is_named_tests(cmd) or not isinstance(cmd, str) and "-c" in cmd and not is_type_check(cmd):
+        return _what(cmd, files=True)
+    words = cmd.split() if isinstance(cmd, str) else cmd[1:]
+    return " ".join([_what(cmd), *(os.path.basename(w) for w in words if re.search(r"[/\d].*\.(sh|py|m?js|ts)$|^\w[\w-]*\.(sh|py|m?js|ts)$", w))])
 
 
 AGED_SEC = 2 * 3600     # a main check that waited this long goes before everything but P0, so it never starves
@@ -887,7 +976,37 @@ def _machine_waiters(d: Path) -> list[dict]:
         w["file"] = f
         w["aged"] = bool(w.get("ages")) and awake(ts) >= AGED_SEC
         out.append(((0 if prio >= 2 else 1 if w["aged"] else 2, w["deadline"] or float("inf"), -prio, ts, pid), w))
-    return [w for _k, w in sorted(out, key=lambda x: x[0])]
+    return _owed_first(d, [w for _k, w in sorted(out, key=lambda x: x[0])])
+
+
+TURN_SEC = 30 * 60      # a project that waited this long without a turn gets the next one
+
+
+def _no_turn(d: Path, project: str, sec: float) -> bool:
+    """No run of this project had the machine in the last `sec` seconds."""
+    return project not in {h.get("project") for h in _holders(d)} and awake(_turns(d, "turns.json").get(project, 0)) >= sec
+
+
+def _owed_first(d: Path, waiters: list[dict]) -> list[dict]:
+    """While one run goes at a time, P0 or a deadline of one project must not keep the others out for ever: the
+    first run of a project whose oldest one waited TURN_SEC, with no turn in that time, goes before everybody. The one
+    whose turn is longest ago first; after that one run the usual order holds again.
+    Each waiter reckons the order itself, with the code it was started with: one without "fair" would not know that it is
+    first, and it and the others would wait for each other."""
+    if not one_heavy() or len({w.get("project") for w in waiters}) < 2 or machine_gate_limit()[0] > 1:
+        return waiters
+    turns, first, oldest = _turns(d, "turns.json"), {}, {}
+    for w in waiters:
+        if w.get("fair") and not w.get("hold"):
+            name = w.get("project", "")
+            first.setdefault(name, w)
+            oldest[name] = min(oldest.get(name, float("inf")), float(w.get("ts", 0)))
+    owed = [p for p in first if awake(oldest[p]) >= TURN_SEC and _no_turn(d, p, TURN_SEC)]
+    if not owed:
+        return waiters
+    w = first[min(owed, key=lambda p: (turns.get(p, 0), oldest[p]))]
+    w["owed"] = True
+    return [w, *(x for x in waiters if x is not w)]
 
 
 def turn_env() -> dict:
@@ -977,10 +1096,10 @@ def _take_short(d: Path) -> tuple[int, int] | None:
     return got
 
 
-def _short_turns(d: Path) -> dict:
-    """Project -> when it last took the short lane (epoch)."""
+def _turns(d: Path, name: str = "short-turns.json") -> dict:
+    """Project -> when it last took the short lane, or with turns.json any place (epoch)."""
     try:
-        got = json.loads((d / "short-turns.json").read_text())
+        got = json.loads((d / name).read_text())
         return {k: float(v) for k, v in got.items()}
     except (OSError, ValueError, AttributeError, TypeError):
         return {}
@@ -989,7 +1108,7 @@ def _short_turns(d: Path) -> dict:
 @contextlib.contextmanager
 def machine_gate(label: str = "", *, on_wait=None, priority: int = 1, project: str = "", tickets=(),
                  ready=None, wait_max: float | None = None, ages: bool = False, what: str = "", short=None, done: dict | None = None,
-                 since: float = 0, tree: str = ""):
+                 since: float = 0, tree: str = "", patient: bool = False, over=None):
     """Hold one of the machine's gate slots (any project) for the with-block, in _machine_waiters' order (a waiter
     takes a free slot only when no earlier waiter is left for it); flock()ed files as for a project's slots, so
     a dead holder frees its slot. `on_wait(n)` is called once when it has to wait. `[home] max_gates` and the load
@@ -997,13 +1116,15 @@ def machine_gate(label: str = "", *, on_wait=None, priority: int = 1, project: s
     shown in the queue (`ak slot status`, overview.json). `ready()`: why the job could not start now ("" = it
     could); until it can, others go past it. `ages`: moves up after AGED_SEC (main checks). `short()`: the job may
     also take the short lane, slot SHORT, unless this says why not (short_lane). Each turn is noted with its wait and
-    its run time (worktime.note). `wait_max` seconds without a slot raise NoSlot. Yields the slot index."""
+    its run time (worktime.note). `wait_max` seconds without a slot raise NoSlot; `patient`:
+    not while the project had no turn in that time; `over()` takes the place of both: why it gives up
+    ("" = not yet). Yields the slot index."""
     d = machine_dir()
     me = os.getpid()
     qfile = d / "queue" / f"{time.time_ns()}-{me}.q"
     entry = {"pid": me, "priority": int(priority), "ts": time.time(), "label": label, "project": project,
              "tickets": list(tickets), "why": "", "hold": False, "ages": ages, "short": bool(short),
-             "tree": tree}
+             "tree": tree, "fair": True}
     if since:                       # it takes the place of one that waited since then
         entry["ts"] = since
     _rewrite(qfile, entry)
@@ -1011,8 +1132,10 @@ def machine_gate(label: str = "", *, on_wait=None, priority: int = 1, project: s
     fd = idx = None
     told = False
     began = None
+    waits: dict[str, float] = {}        # why it waited -> seconds
     try:
         while fd is None:
+            t = time.monotonic()
             n, why = machine_gate_limit()
             if one_heavy() and in_use() and _holders(d):        # short ones and a second one too; everybody keeps their place
                 n = 0
@@ -1030,12 +1153,10 @@ def machine_gate(label: str = "", *, on_wait=None, priority: int = 1, project: s
                 entry["short_why"] = closed
                 _rewrite(qfile, entry)
                 waiters = _machine_waiters(d)
-            if short and _short_order(waiters, _short_turns(d))[:1] == [w for w in waiters if w["file"] == qfile] \
+            if short and _short_order(waiters, _turns(d))[:1] == [w for w in waiters if w["file"] == qfile] \
                     and (got := _take_short(d)):
                 fd, idx = got
-                _rewrite(d / "short-turns.json", {**_short_turns(d), project: time.time()})   # under the lane's lock
-                from agentrykit import worktime
-                worktime.note(what=what, began=True)     # noted now, so one that is killed had its first time too
+                _rewrite(d / "short-turns.json", {**_turns(d), project: time.time()})   # under the lane's lock
                 break
             if ahead < n and not hold:
                 # take a slot only if more are free than waiters ahead of us, so a gate that frees its slot and
@@ -1055,18 +1176,25 @@ def machine_gate(label: str = "", *, on_wait=None, priority: int = 1, project: s
                     fcntl.flock(f, fcntl.LOCK_UN)
                     os.close(f)
             if fd is None:
-                if wait_max is not None and time.monotonic() - start > wait_max:
+                if over and (gone := over()):
+                    raise NoSlot(gone)
+                if not over and wait_max is not None and time.monotonic() - start > wait_max and not (
+                        patient and _no_turn(d, project, wait_max)):
                     raise NoSlot(f"no machine slot within {wait_max:.0f}s ({ahead} ahead"
                                  + (f", {entry['why']})" if entry["why"] else ")"))
                 if not told and on_wait:
                     on_wait(n)
                 told = True
                 _wait_a_bit(start)
+                why = re.sub(r"\d[\d.:]*", "N", entry["why"])[:80] or "in line"
+                waits[why] = waits.get(why, 0) + time.monotonic() - t
         info = d / f"slot-{idx}.json"
         began = time.monotonic()
         info.write_text(json.dumps({"pid": me, "label": label, "since": iso(), "since_epoch": time.time(),
                                     "priority": int(priority), "project": project, "tickets": list(tickets), "what": what,
                                     "tree": tree}))
+        with file_lock(d / "turns.lock"):
+            _rewrite(d / "turns.json", {**_turns(d, "turns.json"), project: time.time()})
         qfile.unlink(missing_ok=True)           # after the note, so nobody sees this run neither waiting nor going
         try:
             yield idx
@@ -1079,7 +1207,7 @@ def machine_gate(label: str = "", *, on_wait=None, priority: int = 1, project: s
             os.close(fd)
         from agentrykit import worktime
         end = time.monotonic()
-        worktime.note(rc=(done or {}).get("rc"), project=project, label=label[:120], what=what, short=is_short(idx),
+        worktime.note(**{"rc": None, **(done or {})}, waits={k: round(v) for k, v in waits.items() if v >= 1}, project=project, label=label[:120], what=what, short=is_short(idx),
                       wait=round((began or end) - start), secs=round(end - began) if began else 0)
 
 
@@ -1089,7 +1217,8 @@ def _cannot_start(root: Path, cfg: dict, kind: str) -> str:
     if busy_by:
         return f"a {busy_by} job is running"
     # a project's slot under the machine's turn frees with it, so its next job keeps its place in the queue
-    turn = {int(h.get("pid", 0)) for h in _holders(machine_dir())}
+    # only for heavy: `limits.browser_slots` stays the most a project opens at once (ports, memory)
+    turn = {int(h.get("pid", 0)) for h in _holders(machine_dir())} if kind == "heavy" else set()
     if sum(int(h.get("pid", 0)) not in turn for h in holders(root, kind)) >= slot_count(cfg, kind):
         return f"the project's {kind} slots are busy"
     floor = mem_floor(cfg, kind, 0)
@@ -1100,7 +1229,8 @@ def _cannot_start(root: Path, cfg: dict, kind: str) -> str:
 
 
 def heavy_turn(root: Path, cfg: dict, label: str, *, kind: str = "", tickets=(), wait_max: float | None = None,
-               ages: bool = False, lane: dict | None = None, since: float = 0, tree: str = ""):
+               ages: bool = False, lane: dict | None = None, since: float = 0, tree: str = "", patient: bool = False,
+               over=None):
     """The machine's one heavy slot for a job that is no merge gate. Nothing to wait for while
     `[home] one_heavy_run` is off or the job runs inside a holder's command. A ticket's job goes by its priority,
     any other as P2."""
@@ -1109,7 +1239,7 @@ def heavy_turn(root: Path, cfg: dict, label: str, *, kind: str = "", tickets=(),
     from agentrykit.merge import gate_priority
     name = cfg_get(cfg, "project.name", "") or root.name
     return machine_gate(f"{name}: {label}", project=name, tickets=tickets, wait_max=wait_max, ages=ages, since=since, tree=tree,
-                        priority=gate_priority(root, tickets) if tickets else 0,
+                        patient=patient, over=over, priority=gate_priority(root, tickets) if tickets else 0,
                         ready=(lambda: _cannot_start(root, cfg, kind)) if kind else None, **(lane or {}))
 
 
@@ -1137,6 +1267,7 @@ def machine_lines(st: dict) -> list[str]:
     for w in st["waiting"]:
         p = _PNAME.get(int(w.get("priority", 1)), "P?")
         by = time.strftime(" by %d %b %H:%M", time.localtime(w["deadline"])) if w.get("deadline") else ""
+        by += "  next: its project had no turn for 30 min" if w.get("owed") else ""
         hold = (" moved up" if w.get("aged") else "") + (f" [{w['why']}]" if w.get("hold") else "")
         lines.append(f"  queued {p}{by}: pid {w['pid']} {w['waited_sec']}s{hold}  {w.get('label', '')}")
     return lines
@@ -1192,7 +1323,8 @@ def status_lines(st: dict) -> list[str]:
         lines.append(f"{kind:8} {len(s['holders'])}/{s['slots']} busy, {len(s['waiting'])} waiting{ex}")
         for h in s["holders"]:
             mins = h["held_sec"] // 60
-            over = " OVER" if s.get("max_hold_min") and mins >= s["max_hold_min"] else ""
+            most = h["max_hold"] / 60 if h.get("max_hold") else s.get("max_hold_min")      # what the job asked for goes first
+            over = " OVER" if most and mins >= most else ""
             spare = " spared" if h.get("spared") else ""
             run = ""
             if "run_sec" in h:   # the slot's age counts every restack and bisect step; this run alone
@@ -1229,6 +1361,11 @@ def _cmd_run(args) -> int:
         print(f"ak slot: not run: {why}. Only for a rollback, or a repair of something badly broken live: "
               'ak slot run --full-ok "why" -- ...', file=sys.stderr)
         return 3
+    if (rc := dayrules.before(root, cfg, args.kind, cmd, label=args.label or " ".join(cmd)[:80], ok=ok, again=args.again,
+                              stated=args.max_hold * 60 if args.max_hold else None, argv=["ak", *sys.argv[1:]])) is not None:
+        return rc
+    if dayrules.night_item():
+        args.wait_max = None
     return run_in_slot(root, args.kind, cmd, cfg=cfg, full=full, replace=args.replace, priority=args.priority, label=args.label or "",
                        wait_max=args.wait_max, max_hold=(args.max_hold * 60 if args.max_hold else None))
 
@@ -1277,7 +1414,7 @@ def _cmd_spare(args) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("slot", help="run heavy work in a bounded slot (gate, heavy, browser, emulator)")
-    ss = p.add_subparsers(dest="slot_cmd", metavar="<run|status|deadline|spare>")
+    ss = p.add_subparsers(dest="slot_cmd", metavar="<run|status|deadline|spare|night|allow|day>")
     r = ss.add_parser("run", help="wait for a slot, run the command, free the slot")
     r.add_argument("--kind", choices=KINDS, default="heavy")
     r.add_argument("--priority", type=int, default=0, help="higher goes first (default 0)")
@@ -1285,7 +1422,8 @@ def register(sub) -> None:
     r.add_argument("--wait-max", type=float, default=None, help="give up after N seconds (exit 125)")
     r.add_argument("--max-hold", type=float, default=None, help="minutes before the command is stopped")
     r.add_argument("--full-ok", metavar="WHY", default="", help="run a whole test suite outside the night "
-                   "([home] full_test_hours): a rollback or an urgent repair; the reason is logged")
+                   "([home] full_test_hours), or a long run by day: a rollback or an urgent repair; the reason is logged")
+    r.add_argument("--again", action="store_true", help="run it although it was green on this very commit")
     r.add_argument("--replace", action="store_true", help="end this ticket's run that still waits and take its place in the queue")
     r.add_argument("cmd", nargs="+", help="-- command and args")
     r.set_defaults(func=_cmd_run)
@@ -1301,4 +1439,5 @@ def register(sub) -> None:
     sp.add_argument("--off", action="store_true", help="take it off the list")
     sp.add_argument("--note", default="", help="why (kept beside the pid)")
     sp.set_defaults(func=_cmd_spare)
+    dayrules.register(ss)
     p.set_defaults(func=lambda a: (p.print_help(), 0)[1])

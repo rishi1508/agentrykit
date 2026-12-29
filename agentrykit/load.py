@@ -10,6 +10,7 @@ carries the kit's variables, the kit's own services, and containers whose compos
 Where panes have no cgroup of their own (macOS, an older tmux), processes are read one by one, once a minute; `note`
 says what that cannot see. "Other programs" is always the rest of what is in use, so the parts make up the whole.
 "Tests and builds" are the runs that go through `ak slot run` or a merge's gate (slots.own_share gives each a cgroup),
+a project's own background services,
 and heavy work beside the queue once the ticker has moved it (offqueue); before that it counts with its chat.
 Memory that only holds cached files counts as free."""
 from __future__ import annotations
@@ -134,6 +135,24 @@ def _container(cid: str, projects) -> list[str] | None:
     return [p, f"container {name.strip('/')}"] if p else None
 
 
+def _service(name: str, pid: str, projects) -> str:
+    """The project a background service of the user belongs to: named after it, or its main program runs in its folder or
+    a worktree of it. The service manager starts it, so it has no variables of the kit."""
+    unit = name.removesuffix(".service").lower()
+    if p := next((n for n, _, _ in projects if unit == n.lower() or unit.startswith(n.lower() + "-")), ""):
+        return p
+    near = projects + [(n, k, r + "-wt") for n, k, r in projects]
+    try:
+        argv = procfs.read(pid, "cmdline").decode(errors="replace").split("\0")[:2]        # the program and its script
+    except OSError:
+        argv = []
+    try:
+        argv.append(os.readlink(f"/proc/{pid}/cwd"))
+    except OSError:
+        pass
+    return next((p for p in (_project_of(a, near) for a in argv) if p), "")
+
+
 def _whose(k: str, projects) -> list[str] | None:
     name = os.path.basename(k)
     if name.startswith("docker-"):
@@ -149,6 +168,8 @@ def _whose(k: str, projects) -> list[str] | None:
             pids = [min(pids, key=lambda p: int(procfs.text(p, "stat").rsplit(")", 1)[1].split()[19]))]
     except (OSError, ValueError, IndexError):
         return None
+    if name.endswith(".service") and pids and (p := _service(name, pids[0], projects)):
+        return [p, TESTS]
     for pid in pids[:12]:
         try:
             raw = procfs.read(pid, "environ")
@@ -427,6 +448,46 @@ def hungriest(now: float | None = None) -> dict | None:
     name = max(use, key=use.get, default="")
     return {"project": u["project"], "root": roots[u["project"]], "chat": u["chat"], "mem": u["mem"],
             "program": name, "program_mem": use.get(name, 0)}
+
+
+def stalled(base: str = "") -> dict | None:
+    """{project, root, chat, program, share}: the kit chat whose run stalls most on memory right now, by the pressure
+    the kernel keeps per group of processes; share is that group's "full" percent of the last 10 s. None: not known."""
+    base = base or f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice"
+    worst, pids = 0.0, []
+    for d, subs, _ in os.walk(base):
+        try:
+            with open(f"{d}/memory.pressure") as f:
+                share = next(float(m[1]) for m in (re.match(r"full avg10=([\d.]+)", ln) for ln in f) if m)
+            if share <= worst:
+                if not share:
+                    subs.clear()        # nothing below it stalls either
+                continue
+            with open(f"{d}/cgroup.procs") as f:
+                here = [int(x) for x in f.read().split()]
+        except (OSError, StopIteration):
+            continue
+        if here:
+            worst, pids = share, here
+    projects = _projects()
+    roots = {n: r for n, _, r in projects}
+    owned = _owned(_procs_linux(projects)[0]) if pids else {}
+    use: dict[int, int] = {}
+    for pid in pids:
+        if owned.get(pid, [""])[0] in roots:
+            try:
+                use[pid] = _pss(pid)
+            except (OSError, StopIteration, ValueError):
+                continue
+    if not use:
+        return None
+    top = max(use, key=use.__getitem__)
+    project, chat = owned[top]
+    try:
+        name = _program(top)
+    except OSError:
+        name = ""
+    return {"project": project, "root": roots[project], "chat": chat, "program": name, "share": worst}
 
 
 # ---------------------------------------------------------------- words

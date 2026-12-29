@@ -407,7 +407,7 @@ class HomeStallAlarmTest(Base):
         self.box = HT.home_dir() / "slack-outbox"
         self.box.mkdir(parents=True, mode=0o700)
         p = mock.patch.object(CP, "home_pane", return_value={"pane": "%9", "pid": 1, "dead": False, "cmd": "claude"})
-        c = mock.patch.object(CP, "capture", return_value=(
+        c = mock.patch.object(W, "_capture", return_value=(
             "Which port should the site use?\n❯ 1. Keep it\n  2. Move it\nEnter to confirm · Esc to cancel\n"))
         p.start(), c.start()
         self.addCleanup(p.stop), self.addCleanup(c.stop)
@@ -424,24 +424,21 @@ class HomeStallAlarmTest(Base):
         self.queue(at(0), at(1))
         self.assertEqual(HT._home_stall_alarm(at(14)), "")
         self.assertEqual(self.dms(), [])
-        self.assertIn("DMed the owner", HT._home_stall_alarm(at(16)))
+        self.assertIn("asked the owner", HT._home_stall_alarm(at(16)))
         self.assertEqual(HT._home_stall_alarm(at(30)), "")              # once per oldest message
         [dm] = self.dms()
         self.assertEqual(set(dm), {"id", "kind", "text"})
         self.assertEqual(dm["kind"], "owner_note")
         self.assertRegex(dm["id"], r"^[A-Za-z0-9_.-]{1,64}$")
-        self.assertLessEqual(len(dm["text"]), 3000)
-        self.assertIn("2 wait", dm["text"])
-        self.assertIn("16 min", dm["text"])
-        self.assertIn("unsent draft", dm["text"])
-        self.assertIn("Which port should the site use?", dm["text"])     # the dialog is named
+        self.assertIn("waiting for your answer", dm["text"])             # what to do, not what waits
+        self.assertNotIn("port", dm["text"])
 
     def test_a_new_oldest_message_alarms_again(self):
         self.queue(at(0))
         HT._home_stall_alarm(at(16))
         self.queue(at(20))
         self.assertEqual(HT._home_stall_alarm(at(30)), "")
-        self.assertIn("DMed", HT._home_stall_alarm(at(36)))
+        self.assertIn("asked the owner", HT._home_stall_alarm(at(36)))
         self.assertEqual(len(self.dms()), 2)
 
     def test_the_senders_running_chats_hear_it_once(self):
@@ -462,71 +459,25 @@ class HomeStallAlarmTest(Base):
             HT._home_stall_alarm(at(720))
             self.assertEqual(say.call_count, 1)                         # not started for this
 
-    def test_draft_held_alarm_repeats_every_two_hours_with_what_waits(self):
-        """A draft on the input line holds the queue; the owner is told again every 2 h, with the messages."""
+    def test_a_draft_that_stays_for_days_is_asked_about_twice(self):
+        """At 15 min and once more two hours later, in plain words; nothing is typed over the draft."""
+        draft = "\n" + "─" * 40 + "\n> the owner's half-typed note\n" + "─" * 40 + "\n"
         self.queue(at(0))
-        with mock.patch.object(HT, "awake", lambda a, b: b - a):
-            self.assertIn("DMed the owner", HT._home_stall_alarm(at(15)))
-            self.assertEqual(HT._home_stall_alarm(at(15 + 119)), "")
-            line = HT._home_stall_alarm(at(15 + 120))
-            self.assertIn("reminder 2", line)
-            self.assertEqual(HT._home_stall_alarm(at(15 + 121)), "")
-        first, again = self.dms()
-        for dm in (first, again):
-            self.assertIn("[sam] hi", dm["text"])                    # what waits, not just how many
-            self.assertIn("unsent draft", dm["text"])
-            self.assertIn("Nothing is typed over your text", dm["text"])
-        self.assertTrue(again["text"].startswith("Still: "))
-        self.assertIn("135 min", again["text"])
+        sent = []
+        with mock.patch.object(HT, "awake", lambda a, b: b - a), mock.patch.object(W, "_capture", return_value=draft):
+            for m in range(0, 43 * 60):
+                if HT._home_stall_alarm(at(m)):
+                    sent.append(m)
+        self.assertEqual(sent, [15, 135])
+        for dm in self.dms():
+            self.assertIn("never sent", dm["text"])
+            self.assertNotIn("half-typed", dm["text"])
+            self.assertNotIn("hi", dm["text"].split())
+        self.queue(at(9000))
         with mock.patch.object(R, "home_value", side_effect=lambda k: {"stall_alarm_min": 15}.get(k, 0)), \
                 mock.patch.object(HT, "awake", lambda a, b: b - a):
-            self.assertEqual(HT._home_stall_alarm(at(15 + 500)), "")      # stall_realert_min 0: once only
-
-    def test_a_draft_that_stays_for_43_hours(self):
-        """A message meets a draft on Home's line, and the draft stays for almost two days while 7
-        more arrive. Ticked every minute: a DM at 15 min, then every 2 h, each listing what
-        waits (once: one DM, then 43 h of silence)."""
-        from agentrykit import home as H
-        Z = _dt.timezone.utc
-        arrivals = [(_dt.datetime(2026, 12, 19, 13, 9, 11, tzinfo=Z), "shop", "Shop chat: drop the old column?"),
-                    (_dt.datetime(2026, 12, 19, 14, 1, 42, tzinfo=Z), "blog", "Blog 4.0.16 is ready"),
-                    (_dt.datetime(2026, 12, 21, 2, 15, 7, tzinfo=Z), "relay", "[broadcast] lunch"),
-                    (_dt.datetime(2026, 12, 21, 4, 55, 4, tzinfo=Z), "relay", "[watch] Ann #1"),
-                    (_dt.datetime(2026, 12, 21, 5, 22, 36, tzinfo=Z), "relay", "[dm] Bob #2"),
-                    (_dt.datetime(2026, 12, 21, 5, 27, 18, tzinfo=Z), "relay", "[dm] Bob #3"),
-                    (_dt.datetime(2026, 12, 21, 7, 52, 58, tzinfo=Z), "relay", "[dm] Bob #4 Hello?")]
-        end = _dt.datetime(2026, 12, 21, 7, 55, 59, tzinfo=Z)
-        self.q.parent.mkdir(parents=True, exist_ok=True)
-        draft = "\n" + "─" * 40 + "\n> the owner's half-typed note\n" + "─" * 40 + "\n"
-        sent: list[_dt.datetime] = []
-        now, i = arrivals[0][0], 0
-        with mock.patch.object(HT, "awake", lambda a, b: b - a), \
-                mock.patch("agentrykit.chatpane.capture", return_value=draft), \
-                mock.patch.object(W, "type_message", return_value="an unsent draft is on its input line"):
-            while now <= end:
-                while i < len(arrivals) and arrivals[i][0] <= now:
-                    t, by, text = arrivals[i]
-                    with self.q.open("a") as fh:
-                        fh.write(json.dumps({"at": HT._iso(t), "by": by, "text": text}) + "\n")
-                    i += 1
-                HT._deliver_outbox(H.OUTBOX_KEY, H.OUTBOX_ROLE, "%47", cfg=H.QUIET_CFG)   # refused: the draft
-                if HT._home_stall_alarm(now):
-                    sent.append(now)
-                now += _dt.timedelta(minutes=1)
-        self.assertEqual(len(self.q.read_text().splitlines()), 7)          # nothing typed over the draft
-        self.assertEqual(sent[0] - arrivals[0][0], _dt.timedelta(minutes=15))
-        self.assertTrue(all(b - a == _dt.timedelta(hours=2) for a, b in zip(sent, sent[1:])))
-        self.assertEqual(len(sent), 1 + int((end - sent[0]) / _dt.timedelta(hours=2)))   # 22 over 43 h
-        self.assertEqual(len(sent), 22)
-        dms = self.dms()
-        self.assertEqual(len(dms), 22)
-        self.assertNotIn("Blog", dms[0]["text"])                          # it had not come yet
-        last = dms[-1]["text"]                                             # before the last one came
-        self.assertIn("6 wait", last)
-        self.assertIn("unsent draft", last)
-        for _, by, text in arrivals[:6]:
-            self.assertIn(f"[{by}] {text}", last)
-        self.assertLessEqual(max(len(d["text"]) for d in dms), 3000)
+            self.assertIn("asked", HT._home_stall_alarm(at(9015)))
+            self.assertEqual(HT._home_stall_alarm(at(9900)), "")      # stall_realert_min 0: once only
 
     def test_no_slack_outbox_logs_only(self):
         self.box.rmdir()

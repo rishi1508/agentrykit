@@ -3,7 +3,9 @@ while the chat is closed none of them fires. So the machine ticker looks here wh
 chat when one of its timers is due.
 
 Read from the results Claude Code writes down: a created timer ("nextFireAt"), a cancelled one ("Cancelled job"),
-the next pass of a self-paced loop ("scheduledFor", 0 = the loop ended)."""
+the next pass of a self-paced loop ("scheduledFor", 0 = the loop ended); and from the lists it writes of all of them:
+the timers a chat takes along through a compaction or into a new session ("session_cron_carry": there the
+request itself is in an older transcript or not to be found) and the answer to CronList ("jobs")."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -11,7 +13,8 @@ import json
 from pathlib import Path
 
 EXPIRE_DAYS = 30        # Claude Code drops a recurring timer after this
-_MARKS = (b'"nextFireAt"', b'Cancelled job', b'"scheduledFor"', b'"CronCreate"', b'"ScheduleWakeup"')
+_MARKS = (b'"nextFireAt"', b'Cancelled job', b'"scheduledFor"', b'"CronCreate"', b'"ScheduleWakeup"',
+          b'"session_cron_carry"', b'"jobs"')
 
 
 def _field(text: str, lo: int, hi: int) -> set[int]:
@@ -54,8 +57,24 @@ def _when(d: dict) -> _dt.datetime | None:
         return None
 
 
-def pending(f: Path, since: _dt.datetime) -> list[dict]:
-    """The timers in transcript `f` that were still to come at `since`, soonest first: [{id, due, prompt}]."""
+def _listed(j: dict) -> dict:
+    """A timer from one of Claude Code's own lists; the carried one has no due time, only its cron line and birth."""
+    cron, due, born = str(j.get("cron") or ""), j.get("nextFireAt"), None
+    if j.get("createdAt"):
+        try:
+            born = _dt.datetime.fromtimestamp(j["createdAt"] / 1000, _dt.timezone.utc)
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+    if due is None and born:
+        first = next_fire(cron, born)
+        due = first.timestamp() * 1000 if first else None
+    return {"due": due, "prompt": j.get("prompt", ""), "set": born, "line": cron, "cron": cron if j.get("recurring") else ""}
+
+
+def pending(f: Path, since: _dt.datetime, lost: list[str] | None = None) -> list[dict]:
+    """The timers in transcript `f` that were still to come at `since`, soonest first: [{id, due, prompt, cron}].
+    `lost` takes a line for each one whose time can't be worked out: closing the chat would lose it."""
+    lost = [] if lost is None else lost
     asked: dict[str, dict] = {}
     timers: dict[str, dict] = {}
     try:
@@ -72,32 +91,53 @@ def pending(f: Path, since: _dt.datetime) -> list[dict]:
                 for b in blocks:
                     if b.get("type") == "tool_use" and b.get("name") in ("CronCreate", "ScheduleWakeup"):
                         asked[str(b.get("id"))] = b.get("input") or {}
+                att = d.get("attachment")
+                if isinstance(att, dict) and att.get("type") == "session_cron_carry":
+                    timers.update({str(j["id"]): _listed(j) for j in att.get("tasks") or []
+                                   if isinstance(j, dict) and j.get("id")})
+                    continue
                 r = d.get("toolUseResult")
                 if not isinstance(r, dict):
                     continue
                 ask = next((asked[i] for i in (str(b.get("tool_use_id")) for b in blocks) if i in asked), {})
-                if "scheduledFor" in r:             # one loop per chat: its newest answer counts
+                if isinstance(r.get("jobs"), list):         # CronList: all there are now, but for the loop
+                    known = timers
+                    timers = {k: t for k, t in known.items() if k == "loop"}
+                    for j in r["jobs"]:
+                        if isinstance(j, dict) and j.get("id"):
+                            t = _listed(j)
+                            t["set"] = t["set"] or known.get(str(j["id"]), {}).get("set")
+                            timers[str(j["id"])] = t
+                elif "scheduledFor" in r:             # one loop per chat: its newest answer counts
                     timers.pop("loop", None)
                     if r["scheduledFor"]:
                         timers["loop"] = {"due": r["scheduledFor"], "prompt": ask.get("prompt", "")}
                 elif r.get("id") and "nextFireAt" in r:
                     timers[str(r["id"])] = {"due": r["nextFireAt"], "prompt": ask.get("prompt", ""), "set": _when(d),
-                                            "cron": str(ask.get("cron") or "") if r.get("recurring") else ""}
+                                            "line": str(ask.get("cron") or r.get("humanSchedule") or ""),
+                                            "cron": str(ask.get("cron") or r.get("humanSchedule") or "") if r.get("recurring") else ""}
                 elif r.get("id") and any("Cancelled job" in json.dumps(b.get("content")) for b in blocks):
                     timers.pop(str(r["id"]), None)
-    except OSError:
+    except OSError as e:
+        if not isinstance(e, FileNotFoundError):
+            lost.append(f"its transcript can't be read ({type(e).__name__})")
         return []
     out = []
     for tid, t in timers.items():
         try:
             due = _dt.datetime.fromtimestamp(t["due"] / 1000, _dt.timezone.utc)
         except (TypeError, ValueError, OverflowError, OSError):
+            lost.append(f"timer {tid} ({t.get('line') or 'no time'})")
             continue
         if due <= since and t.get("cron"):
             nxt = next_fire(t["cron"], since)
-            if nxt is None or t["set"] and nxt - t["set"] > _dt.timedelta(days=EXPIRE_DAYS):
+            if nxt is None:
+                lost.append(f"timer {tid} ({t['cron']})")
+                continue
+            if t["set"] and nxt - t["set"] > _dt.timedelta(days=EXPIRE_DAYS):
                 continue
             due = nxt
         if due > since:
-            out.append({"id": tid, "due": due.astimezone().isoformat(timespec="seconds"), "prompt": str(t["prompt"])})
+            out.append({"id": tid, "due": due.astimezone().isoformat(timespec="seconds"), "prompt": str(t["prompt"]),
+                        "cron": t.get("line", "")})
     return sorted(out, key=lambda t: _dt.datetime.fromisoformat(t["due"]))

@@ -3,19 +3,17 @@
 A chat that waits on the owner while the owner is away stops everything behind it: Home's main chat and each
 project's top chat (its Assistant) are the chats the owner's messages and the kit's notes go through. So:
 
-1. Detect, per chat: a question or dialog open on its screen (watcher.pending_prompt: a permission prompt, an
-   AskUserQuestion, any Claude Code dialog with an option cursor)
-   for STALL_SEC of awake time with no key from the owner in that pane for as long; or a message queued for it
-   (`_home/outbox`) untaken for STALL_SEC (its input line never empty, or a dialog in the way).
-2. Cancel the question: announced first (a project chat's to Home's main chat; Home's own goes in the Slack alert, since text typed into Home would land in the dialog), then Escape,
-   then the chat is told TIMEOUT_NOTE through its queue. Escape again after ESC_AGAIN_SEC while the same question
-   stays, ESC_MAX at most.
-3. One Slack alert to the owner per stall (a question: by its text and since; a queue: by its oldest message),
-   through the Slack outbox (`_home/slack-outbox/`, one `owner_note` file each; docs/ADDONS.md). Home's own
-   queue has its own alarm (home_tick._home_stall_alarm), so here only Home's question and the project
-   chats' queues. No outbox dir: the tick log says the alert could not go. A queue still stuck is alerted
-   again every `[home] stall_realert_min` (120), and each queue alert lists what waits (the owner reads it in
-   Slack; a draft is never typed over, the messages stay queued until the input line is clear).
+1. Report: a question or dialog open on a chat's screen (watcher.pending_prompt: a permission prompt, an
+   AskUserQuestion, any Claude Code dialog with an option cursor) is told to Home's main chat on the first pass that
+   sees it, with the chat's name and the question; again every `[home] stall_realert_min` (120) while it stays. Not
+   while the owner uses that pane or the ticker is closing the chat itself. Home's own cannot be told to Home: home_tick._home_stall_alarm asks the owner.
+2. Cancel, only a question the chat itself asks (AskUserQuestion) and nobody answered for STALL_SEC of awake time:
+   announced to Home, then Escape, then the chat is told TIMEOUT_NOTE through its queue. Escape again after
+   ESC_AGAIN_SEC while the same question stays, ESC_MAX at most. **No key is ever pressed in any other dialog**: a
+   permission is the owner's or Home's to give.
+3. A project chat's queue untaken for STALL_SEC: Home heard of it after 2 minutes (home_tick._stuck_alert); told
+   again every `stall_realert_min` while the same message waits. How many and why, never their text.
+   Nothing here goes to the owner's Slack.
 4. After the laptop slept (sleepclock saw a nap end since the last pass): every queue is delivered again now and
    every running project's watcher is restarted (stop, then start by its pid file).
 
@@ -31,6 +29,7 @@ from agentrykit import util
 from agentrykit.sleepclock import awake
 
 STALL_SEC = 600            # 10 min: a question unanswered, or a queued message untaken, this long is a stall
+REPORT_QUIET_SEC = 60      # the owner used that pane within this long: the question is being answered
 ESC_AGAIN_SEC = 60         # the same question still open this long after an Escape: Escape again
 ESC_MAX = 3
 TIMEOUT_NOTE = "question timed out, owner away: take your default or use Slack"
@@ -47,24 +46,6 @@ def _load() -> dict:
     except (OSError, ValueError):
         st = {}
     return st if isinstance(st, dict) else {}
-
-
-# ---------------------------------------------------------------- Slack (3)
-
-def slack(text: str, now: float | None = None) -> str:
-    """One owner_note into the Slack outbox. "" = queued for Slack, else why not."""
-    from agentrykit import projects as PJ
-    box = PJ.home_dir() / "slack-outbox"
-    if not box.is_dir():
-        return "no slack-outbox to tell the owner"
-    stamp = int(time.time() if now is None else now)
-    f = box / f"stall-{stamp}.json"
-    n = 1
-    while f.exists():
-        f, n = box / f"stall-{stamp}-{n}.json", n + 1
-    util.atomic_write(f, json.dumps({"id": f.stem, "kind": "owner_note", "text": text[:3000]},
-                                    ensure_ascii=False) + "\n", mode=0o600)
-    return ""
 
 
 # ---------------------------------------------------------------- the chats and what they show (1)
@@ -84,7 +65,8 @@ def chats(snaps: list[dict]) -> list[dict]:
     for s in snaps:
         if s.get("top_pane") and not s.get("missing"):
             out.append({"id": s["key"], "name": f"{s['name']} ({s.get('top_name') or 'its top chat'})",
-                        "pane": s["top_pane"], "key": s["key"], "role": s.get("top_role", ""), "project": s["key"]})
+                        "pane": s["top_pane"], "key": s["key"], "role": s.get("top_role", ""), "project": s["key"],
+                        "closing": bool(s.get("closing"))})
     return out
 
 
@@ -119,28 +101,6 @@ def _oldest(key: str, role: str) -> tuple[int, str]:
     return len(ms), min((str(m.get("at", "")) for m in ms), default="")
 
 
-def waiting_list(msgs: list[dict], limit: int = 2000) -> str:
-    """What waits, oldest first, one line each ("19 Dec 18:39 [by] text"), for an owner alert: the owner
-    reads the messages in Slack while the chat cannot take them. Clipped to `limit` chars, "+N more" when cut."""
-    def when(m):
-        t = _ts(str(m.get("at", "")))
-        return time.strftime("%d %b %H:%M", time.localtime(t)) if t is not None else "?"
-    ms = sorted(msgs, key=lambda m: _ts(str(m.get("at", ""))) or 0.0)
-    out: list[str] = []
-    for i, m in enumerate(ms):
-        line = f"{when(m)} [{m.get('by', '?')}] {str(m.get('text', ''))[:300]}"
-        if sum(len(x) + 1 for x in out) + len(line) > limit:
-            out.append(f"+{len(ms) - i} more in the queue")
-            break
-        out.append(line)
-    return "\n".join(out)
-
-
-def _listing(key: str, role: str) -> str:
-    from agentrykit import projects as PJ
-    return waiting_list(PJ.outbox(key).get(role, []))
-
-
 def realert_sec() -> float:
     """[home] stall_realert_min in seconds (0 = alert once per stall)."""
     from agentrykit import registry as R
@@ -157,7 +117,7 @@ def _tell_chat(c: dict, text: str) -> str:
 
 
 def _announce(c: dict, text: str) -> None:
-    """A project chat's cancel is told to Home's main chat first; Home's own is not typed into Home."""
+    """Told to Home's main chat; what is about Home itself is not typed into Home."""
     if c["id"] == "home":
         return
     from agentrykit import home as H
@@ -174,52 +134,63 @@ def _ts(at: str) -> float | None:
 
 
 def check(snaps: list[dict], now: float | None = None, *, rows=None, capture=None, owner_quiet=None, waiting=None,
-          escape=None, tell=None, announce=None, alert=None, aged=None, state: dict | None = None,
-          listing=None, realert_s: float | None = None) -> list[str]:
+          escape=None, tell=None, announce=None, aged=None, state: dict | None = None,
+          realert_s: float | None = None) -> list[str]:
     """One look at every chat that must never block (1-3). Returns what it did, for the tick log."""
     from agentrykit import watcher as W
     now = time.time() if now is None else now
     rows = chats(snaps) if rows is None else rows
     capture, owner_quiet, waiting = capture or _capture, owner_quiet or _owner_quiet, waiting or _oldest
-    escape, tell, announce, alert = escape or _escape, tell or _tell_chat, announce or _announce, alert or slack
-    aged, listing = aged or awake, listing or _listing
+    escape, tell, announce = escape or _escape, tell or _tell_chat, announce or _announce
+    aged = aged or awake
     save = state is None
     st = _load() if state is None else state
     did: list[str] = []
     live = set()
+
+    def told(c: dict, text: str, what: str) -> None:
+        try:
+            announce(c, text)
+            did.append(f"{c['name']}: {what}")
+        except Exception as ex:  # noqa: BLE001 - said in the log, the pass goes on
+            did.append(f"{c['name']}: {what}, but telling the main chat failed: {ex}")
+
     for c in rows:
         cid, pane, name = c["id"], c["pane"], c["name"]
         live.add(cid)
+        if c.get("closing"):        # the kit's own /exit: its "Background work is running" dialog goes by itself
+            st.pop(cid, None)
+            continue
         e = st.get(cid) if isinstance(st.get(cid), dict) else {}
         screen = capture(pane)
         q = question(screen)
+        count, at = waiting(c["key"], c["role"]) if cid != "home" else (0, "")  # Home has its own alarm
         if not q:
             if e.get("q"):
                 did.append(f"{name}: the open question has passed")
-            for k in ("q", "q_since", "esc", "esc_at", "q_alerted"):
+            for k in ("q", "q_since", "esc", "esc_at", "q_told"):
                 e.pop(k, None)
         else:
             if e.get("q") != q:
                 e.update(q=q, q_since=now, esc=0, esc_at=0)
-                e.pop("q_alerted", None)
+                e.pop("q_told", None)
             open_s = aged(e["q_since"], now)
-            if open_s >= STALL_SEC and owner_quiet(pane, STALL_SEC):
-                mins = int(open_s // 60)
-                stall = f"{e['q_since']:.0f}"
-                if e.get("q_alerted") != stall:          # (3) before the first key: the alert is the announcement
-                    e["q_alerted"] = stall
-                    why = alert(f"agentrykit: {name} has had a question open {mins} min with no key from you: "
-                                f"\"{q[-200:]}\". The kit is cancelling it (Esc) and telling the chat to take "
-                                "its default or use Slack.")
-                    did.append(f"{name}: Slack alert " + (f"not sent: {why}" if why else "sent") + " (open question)")
+            mins = int(open_s // 60)
+            mine = W.own_choice(screen)
+            if cid != "home" and _due(e.get("q_told"), now, aged, realert_s) and owner_quiet(pane, REPORT_QUIET_SEC):
+                again = "q_told" in e
+                e["q_told"] = now
+                told(c, f"{name} {f'still has a question open, for {mins} min' if again else 'has a question open'}: "
+                        f"\"{q}\". It stands still until somebody answers it there"
+                        + (f"; {count} message(s) wait behind it" if count else "")
+                        + (f". Unanswered for {STALL_SEC // 60} min, the kit cancels it and the chat takes its default."
+                           if mine else ". The kit presses no key there."), "told the main chat of the open question")
+            if mine and open_s >= STALL_SEC and owner_quiet(pane, STALL_SEC):
                 n = int(e.get("esc", 0))
                 if n < ESC_MAX and now - float(e.get("esc_at", 0)) >= ESC_AGAIN_SEC:
                     if n == 0:
-                        try:
-                            announce(c, f"The kit is cancelling the open question in {name} (pane {pane}): nobody "
-                                        f"answered it in {mins} min. Do not press keys there.")
-                        except Exception:  # noqa: BLE001 - a line not sent never stops the cancel
-                            pass
+                        told(c, f"The kit is cancelling the open question in {name} (pane {pane}): nobody "
+                                f"answered it in {mins} min. Do not press keys there.", "cancel announced")
                     escape(pane)
                     e.update(esc=n + 1, esc_at=now)
                     did.append(f"{name}: pressed Esc on a question open {mins} min, owner away ({n + 1} of {ESC_MAX})")
@@ -229,28 +200,23 @@ def check(snaps: list[dict], now: float | None = None, *, rows=None, capture=Non
                             did.append(f"{name}: told it \"{TIMEOUT_NOTE}\" ({got})")
                         except Exception as ex:  # noqa: BLE001 - said in the log, the pass goes on
                             did.append(f"{name}: could not tell it the question timed out: {ex}")
-        count, at = waiting(c["key"], c["role"]) if c["id"] != "home" else (0, "")  # Home has its own alarm
         t = _ts(at) if count else None
         if t is None:
             e.pop("queue_alerted", None)
             e.pop("queue_alerted_t", None)
         elif q:
-            pass                                        # the question is the stall: its alert covers the queue
-        elif aged(t, now) >= STALL_SEC and (e.get("queue_alerted") != at or _due_again(e, now, aged, realert_s)):
-            again = e.get("queue_alerted") == at        # still stuck: say it again, every stall_realert_min
-            e.update(queue_alerted=at, queue_alerted_t=now)
+            pass                                        # the question is the stall: its report covers the queue
+        elif aged(t, now) >= STALL_SEC and e.get("queue_alerted") != at:
+            e.update(queue_alerted=at, queue_alerted_t=now)       # Home heard of it from _stuck_alert
+        elif e.get("queue_alerted") == at and _due(e.get("queue_alerted_t"), now, aged, realert_s):
+            e["queue_alerted_t"] = now                  # still stuck: say it again, every stall_realert_min
             mins = int(aged(t, now) // 60)
             draft = W.read_screen(screen)["draft"]
-            where = ("no input line on screen" if draft is None
+            where = ("no input line on its screen" if draft is None
                      else "an unsent draft sits on its input line; nothing is typed over it" if draft
                      else "the chat did not take them")
-            what = listing(c["key"], c["role"])
-            why = alert(f"agentrykit: {'still ' if again else ''}{count} message(s) for {name} have waited {mins} "
-                        f"min untaken ({where}). They stay queued and go in once its input line is clear."
-                        + (f" Waiting:\n{what}\n" if what else " ")
-                        + "Look at that chat, or answer here.")
-            did.append(f"{name}: Slack alert " + (f"not sent: {why}" if why else "sent")
-                       + f" ({count} message(s) untaken {mins} min{', again' if again else ''})")
+            told(c, f"Still {count} message(s) for {name}, waiting {mins} min now ({where}). They go in once its "
+                    "input line is clear.", f"told the main chat of {count} message(s) untaken {mins} min")
         if e:
             st[cid] = e
         else:
@@ -262,10 +228,12 @@ def check(snaps: list[dict], now: float | None = None, *, rows=None, capture=Non
     return did
 
 
-def _due_again(e: dict, now: float, aged, realert_s: float | None) -> bool:
-    """The queue alert for this same oldest message went out stall_realert_min ago (awake time)."""
+def _due(last: float | None, now: float, aged, realert_s: float | None) -> bool:
+    """Never said, or said stall_realert_min ago (awake time; 0 = once)."""
+    if last is None:
+        return True
     gap = realert_sec() if realert_s is None else realert_s
-    return bool(gap) and aged(float(e.get("queue_alerted_t") or now), now) >= gap
+    return bool(gap) and aged(float(last), now) >= gap
 
 
 # ---------------------------------------------------------------- after sleep (4)
