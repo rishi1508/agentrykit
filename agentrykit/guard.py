@@ -58,6 +58,8 @@ guard.lead_releases (a second rail that holds in 47 mode too): a worker chat may
 not start, retry, play or cancel CI pipelines or jobs; each attempt is logged and told to the top chat.
 guard.heavy_queue (a third rail, 47 mode too, every kit chat): a heavy test or build run (guard.heavy_words) goes
 through `ak slot run`; outside it the command is refused with the line to copy. A few named test files pass.
+The delete rail (a fourth rail, 47 mode too, every kit chat): a delete that Claude Code would stop the chat on
+(`rm $A/$b`, `$A/{b,c}`, `$A/*`) is refused with the spelling that passes: a literal path or `"${A:?}"`.
 
 Plugins: for plugins enabled for this project, the deny and allow rules
 come from the registry ($XDG_CONFIG_HOME/agentrykit/plugins.json, the grant the user typed the plugin
@@ -2436,6 +2438,57 @@ def heavy_why(cmd: str, cwd: str, policy: dict, ok: bool = True) -> str | None:
             + (f"use this project's own way: {policy['heavy_hint']}" if policy.get("heavy_hint") else f"copy this line:\n{line}"))
 
 
+# Claude Code stops a chat with a question when it cannot tell what a delete would hit if a variable were empty,
+# and the chat stands still until somebody answers. This says no first and names the spelling that passes. Only the
+# forms it really stopped on (chat records of a month): `$A/$b`, `$A/{b,c}`, `$A/*`, and `$D` set from a command. It allows
+# nothing: the other rules and Claude Code's own check still look at every command.
+RM_RAIL = "this delete would stop the chat on Claude Code's own question until somebody is at the computer"
+_PLAIN = r"\$(?:\w+|\{\w+\})"
+_UNSURE_RM = re.compile(_PLAIN + r"/+(?:" + _PLAIN + r"(?:/|$)|[^/]*\{[^/{}]*,|[^/]*[*?\[])")
+
+
+def _unsure_rm(cmd: str, whole: str, depth: int = 0) -> tuple[str, bool] | None:
+    """The first such target in `cmd` (`whole`: the full command, where its variables are set) and whether it is inside
+    a `sh -c`, or None."""
+    sc = _Scan()
+    for part in (_scan(cmd, 0, None, sc)[0], *sc.subs):
+        for argv, _, _ in _commands(part):
+            while argv and (argv[0] in _KEYWORDS or argv[0] == "(" or re.match(r"[A-Za-z_]\w*\+?=", argv[0])):
+                argv = argv[1:]
+            argv = _trusted_unwrap(argv)
+            name = os.path.basename(argv[0]) if argv else ""
+            if name in _SHELLS and depth < 4:
+                i = next((i for i, a in enumerate(argv) if re.fullmatch(r"-[a-z]*c", a)), 0)
+                if i and argv[i + 1:] and (hit := _unsure_rm(argv[i + 1], whole, depth + 1)):
+                    return hit
+            if name not in ("rm", "rmdir"):
+                continue
+            for a in argv[1:]:
+                if _UNSURE_RM.match(a):
+                    return a, depth > 0
+                if (m := re.fullmatch(r"\$\{?(\w+)\}?", a)) and re.search(
+                        rf"(?<!\w){m[1]}=[\"']?(?:\$\(|`)(?!\s*mktemp\b)", whole):
+                    return a, depth > 0
+    return None
+
+
+def unsure_rm_why(cmd: str, policy: dict) -> str | None:
+    """Why a kit chat may not send this delete as it is written, with the spelling to use; or None."""
+    if not policy.get("role") or "$" not in cmd or not re.search(r"\brm(dir)?\b", cmd):
+        return None
+    try:
+        found = _unsure_rm(cmd, cmd)
+    except Exception:  # noqa: BLE001 - what it cannot read is left to the other rules
+        return None
+    if not found:
+        return None
+    hit, nested = found
+    if nested:          # Claude Code reads it a second time there: only a full path passes
+        return f"{RM_RAIL}: {hit}. Nothing was deleted. Inside sh -c write the full path without variables"
+    right = re.sub(r"\$(?:(\w+)|\{(\w+)\})", lambda m: f'"${{{m[1] or m[2]}:?}}"', hit)
+    return f"{RM_RAIL}: {hit}. Nothing was deleted. Instead write {right} or the full path without variables"
+
+
 def decide(event: dict, policy: dict | None = None) -> str | None:
     """Return a reason to block, or None to allow."""
     tool = event.get("tool_name", "")
@@ -2450,6 +2503,7 @@ def decide(event: dict, policy: dict | None = None) -> str | None:
         return why
     if tool == "Bash" and isinstance(inp.get("command"), str):
         why = heavy_why(inp["command"], cwd, policy)    # heavy runs go through the queue: 47 mode too
+        why = why or unsure_rm_why(inp["command"], policy)      # 47 mode too
         if why:
             return why
     if policy.get("mode47"):                  # 47 mode: no guardrails (launch.mode47, the owner's switch) but one:
@@ -2530,7 +2584,7 @@ def hook_main(stdin=None) -> int:
     if why:
         if why.startswith(RELEASE_RAIL):
             alert_release_attempt(event, why)
-        if why.startswith(HEAVY_RAIL):         # its last line is a command to copy: nothing after it
+        if why.startswith((HEAVY_RAIL, RM_RAIL)):         # it ends with what to write instead: nothing after it
             print(f"Blocked by the guard: {why}", file=sys.stderr)
             return 2
         print(f"Blocked by the guard: {why}. If this is needed, block your ticket and say why.", file=sys.stderr)

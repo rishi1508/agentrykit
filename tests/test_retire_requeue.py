@@ -83,6 +83,12 @@ class RetiredBySelf(Base):
         self.log(ticket=self.tid, own="1")
         self.assertEqual(L.retired_by_self(self.state, [self.board.get(self.tid)]), {self.tid})
 
+    def test_a_retire_right_after_the_claim_is_not_older_than_it(self):
+        with mock.patch.object(L.time, "time", lambda: 1_800_000_000.0):
+            self.log(ticket=self.tid, own="1")
+        ev = json.loads((self.state / "logs" / L.PANE_LOG).read_text())
+        self.assertEqual(L._dt.datetime.strptime(ev["ts"], "%Y-%m-%dT%H:%M:%S%z").timestamp(), 1_800_000_000)
+
     def test_a_stop_from_outside_does_not(self):
         self.log(ticket=self.tid, why="retired from outside: plugin x")      # no `own`
         self.assertEqual(L.retired_by_self(self.state, [self.board.get(self.tid)]), set())

@@ -106,7 +106,7 @@ HOME_FIELDS: dict[str, tuple] = {
                    "owner accepts running the week out: only the 5-hour window paces, "
                    "and slots stop at weekly_stop_pct with a post to Home's main chat"),
     "weekly_stop_pct": ("int", 98, 90, 100, "With weekly_cap 0: no new worker once the weekly window is at this %"),
-    "autocompact_k": ("int", 400, 100, 400, "Home's main chat compacts itself at this many thousand tokens (from its next start)"),
+    "autocompact_k": ("int", 400, 100, 400, "Home's main chat: auto-compact limit in thousand tokens; it compacts about 32 earlier (from its next start)"),
     "web_port": ("int", 0, 0, 65535, "Port of the local web page (0 = pick a free one)"),
     "open_browser": ("int", 0, 0, 1, "Open the web page in your browser when `ak home` starts Home (1 = yes; 0 = print the link)"),
     "idle_close_min": ("int", 20, 1, 1440, "Close a project's Assistant after this many idle minutes"),
@@ -119,19 +119,27 @@ HOME_FIELDS: dict[str, tuple] = {
                   "(queue time, not counted in commands.gate_timeout_min). While the load is over the core count, 1; "
                   "waiters go by ticket priority, P0 first"),
     "one_heavy_run": ("int", 0, 0, 2, "2 = a second one beside it, from another project and with 8 GB of memory free; 1 = one heavy test run at a time on this machine, all projects together: gates, "
-                      "`ak slot run` heavy jobs and main checks that run here; P0 first, then a main check that waited 2 h, then the nearest deadline "
+                      "`ak slot run` heavy and browser jobs and main checks that run here; P0 first, then a main check that waited 2 h, then the nearest deadline "
                       "(ak slot deadline), then ticket priority (max_gates then counts for nothing)"),
     "full_test_hours": ("str", "", None, None, "Whole test suites run only between these hours, e.g. 2-8: once a night "
                         "per project, when something was merged; merges run the changed piece's tests (\"\" = off)"),
+    "day_run_max_min": ("int", 0, 0, 240, "By day (day_run_hours) `ak slot run` does not start a run that took more than so many "
+                        "minutes the last time, or states more and never ran: it goes on the night list (ak slot night) by "
+                        "itself (0 = off; ak slot day on|off)"),
+    "day_run_hours": ("str", "8-22", None, None, "The day of day_run_max_min, whole hours, e.g. 8-22"),
+    "same_commit_once": ("int", 0, 0, 1, "1 = a test command that was green on the same commit with nothing unsaved is not "
+                         "run again by `ak slot run`: it shows the old result (--again runs it)"),
+    "slot_wait_max_min": ("int", 0, 0, 1440, "A run of `ak slot run` that waited so many minutes for the machine gives its "
+                          "place up and says so; merge gates and the night list keep waiting (0 = off)"),
     "short_lane_min": ("int", 0, 0, 10, "With one_heavy_run: a test run that takes at most this many minutes may run "
                        "beside the heavy one, one at a time on the machine, while memory is free (0 = off)"),
     "one_run_in_use_min": ("int", 0, 0, 240, "With one_heavy_run: while somebody used this computer's keyboard or mouse in "
                            "the last so many minutes, one test run at a time in all, short ones included (GNOME; where it "
                            "cannot be read, always; 0 = off)"),
-    "stall_alarm_min": ("int", 15, 0, 1440, "DM the owner on Slack (add-on) when a message has waited this many minutes "
-                        "for Home's main chat (a dialog there blocks typing; 0 = never)"),
-    "stall_realert_min": ("int", 120, 0, 1440, "while a chat's queue stays stuck, DM the owner again this often, "
-                          "with what waits (0 = once)"),
+    "stall_alarm_min": ("int", 15, 0, 1440, "ask the owner on Slack (add-on) to look at Home's main chat when a message "
+                        "has waited this many minutes for it (a dialog or draft there blocks typing; 0 = never)"),
+    "stall_realert_min": ("int", 120, 0, 1440, "while a chat's queue or open question stays stuck, tell Home again this "
+                          "often; the owner, about Home itself, one time more (0 = once)"),
 }
 
 

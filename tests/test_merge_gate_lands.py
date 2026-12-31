@@ -1,8 +1,10 @@
 """A gate that is the project's own merge script: it rebases onto main if main
 moved, tests, and fast-forwards main itself. ak merge must count that as merged, not as "main moved"."""
+import contextlib
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agentrykit import merge, worktree
 from agentrykit._ccommon import load_config, read_events
@@ -64,6 +66,44 @@ dir = "../wt"
         self.assertEqual(res.code, merge.OK, res.message)   # main_problem: the gate's landing was recorded
         log = (self.r.state / "logs" / "merge-results.log").read_text()
         self.assertEqual(log.count(": MERGED "), 2, log)
+
+    def moved(self, gate, before_start=""):
+        """A merge whose worktree somebody changes: `before_start` while it waits, or by the gate's own hook."""
+        w = self.wt("T-6")
+        self.r.commit_on(w, "a.txt", "1\n")
+        before = self.main()
+        self.cfg["commands"]["gate"] = gate
+        real = merge.slots.machine_gate
+
+        @contextlib.contextmanager
+        def wait(*a, **k):
+            with real(*a, **k) as i:
+                sh(before_start or "true", w)
+                yield i
+        with mock.patch.object(merge.slots, "machine_gate", wait):
+            res = merge.merge_one(self.root, w, cfg=self.cfg)
+        return res, self.main() != before
+
+    COMMIT = "echo 2 > late.txt && git add late.txt && git commit -qm late"
+
+    def test_a_commit_while_the_gate_waits_lands_nothing(self):
+        res, landed = self.moved(f"touch {self.hook}/ran", self.COMMIT)
+        self.assertEqual((res.code, landed, (self.hook / "ran").exists()), (merge.CANNOT, False, False), res.message)
+        self.assertIn("the branch moved while its gate waited", res.message)
+
+    def test_an_edit_while_the_gate_waits_lands_nothing(self):
+        res, landed = self.moved(f"touch {self.hook}/ran", "echo 2 > a.txt")
+        self.assertEqual((res.code, landed, (self.hook / "ran").exists()), (merge.CANNOT, False, False), res.message)
+        self.assertIn("edited while the gate waited: a.txt", res.message)
+
+    def test_a_commit_while_the_gate_runs_lands_nothing(self):
+        res, landed = self.moved(self.COMMIT)
+        self.assertEqual((res.code, landed), (merge.CANNOT, False), res.message)
+        self.assertIn("the branch moved while its gate ran", res.message)
+
+    def test_a_gate_that_writes_a_tracked_file_still_lands(self):
+        res, landed = self.moved("echo 2 > a.txt")
+        self.assertEqual((res.code, landed), (merge.OK, True), res.message)
 
     def test_red_leaves_main(self):
         w = self.wt("T-3")

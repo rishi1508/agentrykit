@@ -78,7 +78,7 @@ class Alerts(unittest.TestCase):
         self.st, self.told = {}, []
 
     def look(self, rows, now):
-        return LG.check(now, seen={D: rows}, tell=self.told.append, state=self.st)
+        return LG.check(now, seen={D: rows}, tell=lambda text, owner="": self.told.append(text), state=self.st)
 
     def test_once_when_out_and_once_when_back(self):
         out = [("Lead", T0, True), ("Dev", T0 + 60, True), ("Old", T0 - 900, False)]
@@ -110,7 +110,7 @@ class Alerts(unittest.TestCase):
     def test_a_chat_that_ends_does_not_end_the_outage(self):
         for t in (10, 40):
             self.look([("Lead", T0, True)], T0 + t)
-        LG.check(T0 + 70, seen={}, tell=self.told.append, state=self.st)
+        LG.check(T0 + 70, seen={}, tell=lambda text, owner="": self.told.append(text), state=self.st)
         self.assertTrue(self.st[D]["out"])
         self.assertEqual(len(self.told), 1)
 
@@ -140,9 +140,10 @@ class Told(Base):
         with mock.patch.object(H, "say") as say:
             for t in (10, 40, 70):
                 LG.check(T0 + t, seen={D: [("Lead", T0, True)]})
+            LG.check(T0 + 90, seen={D: [("Lead", T0 + 80, False)]})      # back: nothing for the owner to do
         self.assertEqual(len(list(box.glob("*.json"))), 1)
-        self.assertEqual(say.call_count, 1)
-        self.assertEqual(LG._load(), {D: {"out": T0}})
+        self.assertEqual(say.call_count, 2)
+        self.assertEqual(LG._load(), {D: {"back": T0 + 90}})
 
     def test_a_failure_is_said_in_the_tick_log(self):
         with mock.patch.object(LG, "replies", side_effect=OSError("no")):

@@ -101,6 +101,22 @@ class CgroupTest(unittest.TestCase):
         self.assertEqual({(u["project"], u["chat"]) for u in d["users"]},
                          {("Shop", "Shop Lead"), (L.KIT, "agentrykit-boot"), ("Bot", "container db")})
 
+    def test_a_projects_own_services_count_as_its_tests(self):
+        self.m.group(f"{APPS}/tmux-spawn-a.scope", [10], anon=GB)
+        root = PROJECTS[1][2]
+        self.m.group(f"{APPS}/shop-night-1.service", [2_000_000_020, 10], anon=2 * GB)      # by its name
+        self.m.cmd[2_000_000_021] = f"bash\0{root}/night.sh\0".encode()                      # by its script
+        self.m.group(f"{APPS}/run-u5.service", [2_000_000_021], anon=3 * GB)
+        self.m.cmd[2_000_000_022] = f"node\0{root}-wt/T-1/x.js\0".encode()                   # in a worktree
+        self.m.group(f"{APPS}/run-u6.service", [2_000_000_022], anon=GB)
+        self.m.cmd[2_000_000_023] = f"player\0{root}er/film\0".encode()                      # a folder that only starts the same
+        self.m.group(f"{APPS}/player.service", [2_000_000_023], anon=GB)
+        self.m.group(f"{APPS}/shopping.service", [2_000_000_024], anon=GB)
+        d = self.m.sample()
+        self.assertEqual({(u["project"], u["chat"]): u["mem"] // GB for u in d["users"]},
+                         {("Shop", "Shop Lead"): 1, ("Shop", L.TESTS): 2, (PROJECTS[1][0], L.TESTS): 4})
+        self.assertEqual(d["mem"]["tests"], 6 * GB)
+
     def test_more_than_is_in_use_is_never_shown(self):
         self.m.group(f"{APPS}/tmux-spawn-a.scope", [10], anon=30 * GB)
         self.assertEqual(self.m.sample()["mem"], {"tests": 0, "chats": 12 * GB, "kit": 0, "other": 0, "free": 20 * GB, "total": 32 * GB})

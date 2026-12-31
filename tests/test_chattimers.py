@@ -43,6 +43,18 @@ def loop(due: float) -> dict:
     return {"type": "user", "message": {"content": []}, "toolUseResult": {"scheduledFor": due}}
 
 
+def carried(*tasks: dict) -> dict:
+    """What Claude Code writes after a compaction or into a new session: the timers it takes along."""
+    return {"type": "attachment", "attachment": {"type": "session_cron_carry", "tasks": list(tasks)}}
+
+
+def task(tid: str, cron: str, born: _dt.datetime, recurring: bool = True, **kw) -> dict:
+    return {"id": tid, "cron": cron, "prompt": "look again", "createdAt": int(ms(born)), "recurring": recurring, **kw}
+
+
+DIALOG = "\x1b[1mBackground work is running\x1b[0m\n  scheduled task  \x1b[2m%s\x1b[0m  (look again ...)\n\n❯ 1. Exit and stop tasks\n  2. Stay\n"
+
+
 def write(f: Path, rows: list[dict]) -> Path:
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text("not json \"nextFireAt\"\n" + "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
@@ -76,6 +88,35 @@ class PendingTest(unittest.TestCase):
         self.assertEqual(due.minute, 7)
         self.assertTrue(at(300) < due <= at(360))
         self.assertEqual(self.ids(rows, at(31 * 24 * 60)), [])
+
+    def test_a_timer_taken_along_from_an_older_session_counts(self):
+        rows = [carried(task("c65c", "33 9,19 * * *", at(-3000)), task("once", at(40).astimezone().strftime("%M %H %d %m *"), at(-10), False))]
+        got = {t["id"]: t for t in CT.pending(write(self.f, rows), at(10))}
+        self.assertEqual(set(got), {"c65c", "once"})
+        self.assertEqual(_dt.datetime.fromisoformat(got["c65c"]["due"]).minute, 33)
+        self.assertEqual(got["c65c"]["cron"], "33 9,19 * * *")
+        self.assertEqual(self.ids(rows + [cancelled("c65c")], at(10)), ["once"])
+        self.assertEqual(self.ids(rows, at(50)), ["c65c"])
+        self.assertEqual(self.ids(rows, at(31 * 24 * 60)), [], "both are over after 30 days")
+
+    def test_the_chats_own_list_is_the_truth_at_that_moment(self):
+        jobs = {"type": "user", "message": {"content": []}, "toolUseResult": {"jobs": [
+            {"id": "new", "cron": "1 2 3 4 *", "prompt": "p", "recurring": False, "nextFireAt": ms(at(70))}]}}
+        self.assertEqual(self.ids(made("gone", at(60)) + [loop(ms(at(50))), jobs], at(10)), ["loop", "new"])
+
+    def test_a_timer_without_a_time_is_named(self):
+        lost = []
+        self.assertEqual(CT.pending(write(self.f, [carried(task("odd", "every day", at(0)))]), at(10), lost), [])
+        self.assertEqual(lost, ["timer odd (every day)"])
+        lost.clear()
+        CT.pending(write(self.f, made("old", at(5), cron="7 * * * *")), at(31 * 24 * 60), lost)
+        self.assertEqual(lost, [], "one that has expired is not lost")
+
+    def test_the_exit_dialogs_timers_are_compared_with_the_known_ones(self):
+        known = [{"id": "a", "cron": "33 9,19 * * *"}]
+        self.assertEqual(HT._unknown_timers(DIALOG % "33 9,19 * * *", known), [])
+        self.assertEqual(HT._unknown_timers(DIALOG % "33 9,19 * * *", []), ["timer 33 9,19 * * *"])
+        self.assertEqual(HT._unknown_timers("33 9,19 * * *", []), [], "no exit dialog")
 
     def test_cron_lines(self):
         t = _dt.datetime(2026, 11, 11, 20, 0).astimezone()        # a Wednesday
@@ -128,6 +169,60 @@ class TickTest(THT.TwoProjectTickTest):
         HT.tick(at(1))
         self.assertFalse(any("sent /exit" in d for d in HT.tick(at(22))))
         self.assertTrue(any("sent /exit" in d for d in HT.tick(at(31))), "it is over: the chat closes")
+
+    def ready(self, rows) -> None:
+        with mock.patch.object(W, "lead_pane", return_value=None):
+            PJ.say("beta", None, "hello")
+        HT.tick(at(0))
+        HT.tick(at(0, 40))
+        self.transcript(rows, at(0))
+        HT.tick(at(1))
+
+    def test_a_timer_from_an_older_session_is_kept_through_the_close(self):
+        self.open_then_close([carried(task("c65c", at(60).astimezone().strftime("%M %H * * *"), at(-3000)))])
+        HT.tick(at(24))
+        key = PJ.R.resolve("beta").key
+        self.assertEqual([t["id"] for t in HT._load_state()["projects"][key]["timers"]], ["c65c"])
+
+    def test_a_timer_that_cannot_be_kept_keeps_the_chat_open_and_home_hears_it_once(self):
+        self.ready([carried(task("odd", "every day", at(0)))])
+        from agentrykit import home as H
+        with mock.patch.object(H, "say", return_value="queued") as say:
+            did = HT.tick(at(22)) + HT.tick(at(23))
+        self.assertFalse([d for d in did if "beta" in d and ("/exit" in d or "closed" in d)], did)
+        said = [c.args[0] for c in say.call_args_list if "beta" in c.args[0]]
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("timer odd (every day)", said[0])
+
+    def test_an_unknown_timer_in_the_exit_dialog_stops_the_close(self):
+        self.ready([])
+        from agentrykit import home as H
+        from agentrykit import stallguard as SG
+        real = HT.snapshot
+
+        def stays(p):           # the fake chat ends at /exit; a real one waits in its dialog
+            s = real(p)
+            return {**s, "top_pane": s["top_pane"] or "%99"} if s["name"] == "beta" else s
+
+        with mock.patch.object(H, "say", return_value="queued") as say:
+            self.assertTrue(any("beta" in d and "sent /exit" in d for d in HT.tick(at(22))))
+            with mock.patch.object(HT, "_screen", return_value=DIALOG % "33 9,19 * * *"), mock.patch.object(SG, "tick", return_value=[]), \
+                    mock.patch.object(HT, "snapshot", side_effect=stays):
+                did = HT.tick(at(23)) + HT.tick(at(24))
+        self.assertFalse([d for d in did if "beta: closed" in d], did)
+        said = [c.args[0] for c in say.call_args_list if "beta" in c.args[0]]
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("33 9,19 * * *", said[0])
+
+    def test_the_stall_check_knows_which_chat_the_kit_is_closing(self):
+        self.ready([])
+        from agentrykit import stallguard as SG
+        seen = []
+        with mock.patch.object(SG, "tick", side_effect=lambda snaps, now: seen.append({s["name"]: bool(s.get("closing")) for s in snaps}) or []):
+            HT.tick(at(21))
+            HT.tick(at(21, 5))
+            HT.tick(at(23))
+        self.assertEqual([x["beta"] for x in seen], [True, True, False], seen)
 
     def test_closed_with_ak_down_too_but_a_first_look_starts_nothing_old(self):
         (self.state / "chats").mkdir(parents=True, exist_ok=True)

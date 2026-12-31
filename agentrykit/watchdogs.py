@@ -294,7 +294,7 @@ def _mem_read(st: dict, cfg: dict, meminfo: str, psi: str, disk_gb: int | None, 
     if (some is not None and some >= psi_some) or (full is not None and full >= psi_full):
         st["psi_n"] = int(st.get("psi_n", 0)) + 1     # one 10 s stall is no thrashing: two readings in a row
         bad = 1
-        if st["psi_n"] >= 2:
+        if st["psi_n"] >= 2 and not (a is not None and a >= warn and _one_run_stalls(st, full, a, now, warn_gap, emit)):
             say("psi", f"**MEMORY GUARD: memory pressure** (stalled {some if some is not None else '?'}% of the last "
                        f"10 s, completely stalled {full if full is not None else '?'}%; "
                        f"{_gb(a) if a is not None else '?'} GB available). The machine is thrashing: pause your lightest agent now.")
@@ -333,6 +333,27 @@ def _mem_read(st: dict, cfg: dict, meminfo: str, psi: str, disk_gb: int | None, 
     if not dbad and st.get("dalarm") and free_gb is not None:
         st["dalarm"] = 0
         emit("disk-ok", f"**DISK GUARD: back to normal** ({free_gb} GB free on {dpath}).")
+
+
+def _one_run_stalls(st: dict, full: int | None, a: float, now: float, gap: float, emit) -> bool:
+    """Memory is free and one run makes most of the stall: only its project hears it, and nobody is told to
+    pause. True: that is the case (said now, or less than `gap` ago)."""
+    from agentrykit import load as L
+    try:
+        u = L.stalled()
+    except Exception as e:  # noqa: BLE001 - who stalls is extra: the alarm must go on
+        _mlog(f"psi: cannot tell who stalls: {type(e).__name__}: {e}")
+        return False
+    if not u or u["share"] < max(1, full or 0) / 2:
+        return False
+    said = st.setdefault("one_run", {})
+    if not 0 <= now - float(said.get(u["root"], -gap)) < gap:
+        said[u["root"]] = now
+        emit("psi-run", f"**MEMORY GUARD: one run of your project stalls on memory**, {u['program'] or 'a program'} of "
+                        f"\"{u['chat']}\" ({u['share']:.0f}% of the last 10 s), while {_gb(a)} GB are free. The machine is "
+                        "fine and no other chat was told; the run is only slow. With numpy it is mostly its wish for "
+                        "large memory blocks: `export NUMPY_MADVISE_HUGEPAGE=0` before the next start.", root=u["root"])
+    return True
 
 
 def _mem_early(st: dict, cfg: dict, a: float, now: float, emit) -> None:

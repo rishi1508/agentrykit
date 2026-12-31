@@ -252,6 +252,27 @@ def _check(root: Path, cfg: dict, cmd: str, env: dict) -> dict | None:
     return _finish(root, cfg, st, sha, st.get("last_green", ""), result, rc, log, round(time.monotonic() - t0))
 
 
+def outside(root: Path, cfg: dict, cmd: list[str], tree: str, done: dict, secs: int) -> dict | None:
+    """A green run of commands.main_check started by hand through `ak slot run` clears a red mark: the same
+    command from the top of a checkout without unsaved changes, on a commit of main that contains the red one.
+    None = it says nothing about the mark. It never makes anything red."""
+    from agentrykit.guard import _trusted_unwrap
+    try:
+        want, st, sha = command(root, cfg), state(root), done.get("commit", "")
+        last = st.get("last") or {}
+        if (not want or not sha or done.get("unsaved") != 0 or last.get("result") != "red" or poll_command(root, cfg)
+                or (own := _trusted_unwrap(list(cmd))) != _trusted_unwrap(shlex.split(want))
+                or any("=" in a for a in cmd[:len(cmd) - len(own)])):       # `env X=1 ...` may be another check
+            return None
+        for old, new in ((last["sha"], sha), (sha, nightly.branch(cfg))):
+            if git("merge-base", old, new, cwd=root, check=False).strip() != git("rev-parse", old, cwd=root).strip():
+                return None
+        return _finish(root, cfg, st, sha, st.get("last_green", ""), "green", 0, f"ak slot run in {tree}", secs)
+    except Exception as e:  # noqa: BLE001 - the run's own result stands, the mark stays as it was
+        log_event(root, "main_check_error", error=f"run by hand: {type(e).__name__}: {e}"[:300])
+        return None
+
+
 def _ran_at(log: Path | str) -> str:
     """The commit the run says it ran on (the last `commit: <sha>` output line); "" when none."""
     try:
@@ -503,6 +524,16 @@ def _file_red(root: Path, st: dict, r: dict) -> None:
         log_event(root, "main_check_error", error=f"ticket: {type(e).__name__}: {e}"[:300])
 
 
+def _repaired(root: Path, st: dict) -> str:
+    """Red, but its ticket is done: a repair is in, which only the next check can confirm."""
+    try:
+        from agentrykit.board import board_for
+        tid = st.get("red_ticket", "")
+        return f"; {tid} is done, no check has run since" if tid and board_for(root).get(tid).get("status") == "done" else ""
+    except Exception:  # noqa: BLE001 - no such ticket any more: say what is known
+        return ""
+
+
 def status_line(root: Path) -> str:
     """The last result, for ak doctor ("" when it never ran)."""
     st = state(root)
@@ -521,7 +552,7 @@ def status_line(root: Path) -> str:
         return "; ".join(x for x in (unchecked, wait) if x)
     s = f"last check {'timed out' if r['result'] == 'timeout' else r['result']} {_where(r)} ({r.get('at', '')})"
     if r["result"] == "red":
-        s += f"; tickets {', '.join(r.get('tickets') or []) or 'none found'}; log {r.get('log', '')}"
+        s += _repaired(root, st) + f"; tickets {', '.join(r.get('tickets') or []) or 'none found'}; log {r.get('log', '')}"
     s = f"{unchecked}; {s}" if unchecked else s
     return s + (f"; {wait}" if wait else "") + ("; running now" if busy(root) else "")
 

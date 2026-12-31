@@ -43,7 +43,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.d = Path(self.tmp.name)
-        self.env = mock.patch.dict(os.environ, {"AGENTRYKIT_PROFILE": str(self.d / "cfg" / "profile.toml"),
+        self.env = mock.patch.dict(os.environ, {"AGENTRYKIT_NO_SCOPE": "1",   # no look at the machine's real processes
+                                                "AGENTRYKIT_PROFILE": str(self.d / "cfg" / "profile.toml"),
                                                 "AGENTRYKIT_ROLES_DIR": str(self.d / "user-roles"),
                                                 "CLAUDE_CONFIG_DIR": str(self.d / "claude-home")})
         self.env.start()

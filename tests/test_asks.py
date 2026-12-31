@@ -310,7 +310,7 @@ class NeedTest(AsksBase):
             A.close(1, "beta", key="beta-12345678")
         self.assertEqual(A.close(1, "acme-app", key=self.key)["state"], "closed")
 
-    def test_reminded_every_hour_until_closed_and_on_slack_before_it_runs_out(self):
+    def test_reminded_every_hour_until_closed_and_before_it_runs_out_never_on_slack(self):
         box = A.home_dir() / "slack-outbox"
         box.mkdir(parents=True)
         A.said(self.key, "NEEDS: the owner | a yes | 13:00", T0)
@@ -320,14 +320,14 @@ class NeedTest(AsksBase):
         self.assertEqual(len(self.home_queue()), 1)
         A.tick(at(121))
         A.tick(at(122))
-        (f,) = box.iterdir()
-        self.assertIn("a yes", json.loads(f.read_text())["text"])
+        self.assertEqual(list(box.iterdir()), [])
+        self.assertEqual(sum("Runs out soon" in str(x) and "a yes" in str(x) for x in self.home_queue()), 1)
         A.close(1, "Asha (main)")
         n = len(self.home_queue())
         A.tick(at(300))
         self.assertEqual(len(self.home_queue()), n)
 
-    def test_without_slack_home_hears_that_it_runs_out(self):
+    def test_home_hears_that_it_runs_out(self):
         A.said(self.key, "NEEDS: the owner | a yes | 10:30", T0)
         A.tick(at(1))
         self.assertIn("Runs out soon", self.home_queue()[0])

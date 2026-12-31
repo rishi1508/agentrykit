@@ -2,8 +2,9 @@
 import time
 import unittest
 
-from agentrykit import channel, maincheck, merge, worktree
+from agentrykit import channel, maincheck, merge, slots, worktree
 from agentrykit._ccommon import load_config, read_events
+from agentrykit.board import board_for
 from c_helpers import TempRepo, sh
 
 # The targeted gate passes each ticket alone; the full check fails when both flags are on main together.
@@ -58,6 +59,32 @@ class MainCheckTest(unittest.TestCase):
         self.assertIn("red", maincheck.status_line(self.root))
         # batching: nothing new on main -> no second run
         self.assertIsNone(maincheck.check_now(self.root, self.cfg))
+
+    def test_a_green_run_by_hand_clears_the_red_mark(self):
+        sh("printf '#!/bin/sh\\ntest ! -e broken\\n' > check.sh; chmod +x check.sh; touch broken; git add -A; git commit -qm red", self.root)
+        self.cfg["commands"] = {**self.cfg["commands"], "main_check": "./check.sh"}
+        self.assertEqual(maincheck.check_now(self.root, self.cfg)["result"], "red")
+        red = maincheck.state(self.root)
+        tid = red["red_ticket"]
+        run = lambda *cmd: slots.run_in_slot(self.root, "heavy", list(cmd), cfg=self.cfg, cwd=str(self.root))  # noqa: E731
+        self.assertEqual(run("./check.sh"), 1)
+        board_for(self.root).update(tid, status="done", by="t")
+        self.assertIn(f"{tid} is done, no check has run since", maincheck.status_line(self.root))
+        sh("git rm -q broken; git commit -qm repaired", self.root)
+        fixed = sh("git rev-parse HEAD", self.root)
+        self.assertEqual(run("true"), 0)                                        # another command
+        self.assertEqual(run("env", "ONLY=1", "./check.sh"), 0)                 # perhaps another check
+        (self.root / "new.txt").write_text("x")
+        self.assertEqual(run("./check.sh"), 0)                                  # files in no commit
+        (self.root / "new.txt").unlink()
+        sh("git checkout -q -b side; git commit -q --allow-empty -m side", self.root)
+        self.assertEqual(run("./check.sh"), 0)                                  # not on main
+        sh("git checkout -q main", self.root)
+        self.assertEqual(maincheck.state(self.root), red, "none of these says anything about main")
+        self.assertEqual(run("nice", "-n", "19", "./check.sh"), 0)
+        st = maincheck.state(self.root)
+        self.assertEqual((st["last"]["result"], st["last"]["sha"], st["last_green"]), ("green", fixed, fixed))
+        self.assertEqual([e["sha"] for e in read_events(self.root) if e["kind"] == "main_check_green"], [fixed])
 
     def test_green_records_the_commit(self):
         head = self.land("T-1", "a.flag")

@@ -502,10 +502,19 @@ def _typed_cells(line: str) -> str:
     return "".join(out)
 
 
+def _live_box(plain: list[str]) -> bool:
+    """The last box on this screen (lines without styles) is an input line, not a dialog: "❯ text" between two rules."""
+    rules = [i for i, x in enumerate(plain) if _RULE.match(x) or _TITLED.match(x)]
+    return any(i + 1 < len(plain) and plain[i + 1].startswith(("❯", ">")) and not _MENU.match(plain[i + 1])
+               for i in rules[-2:])
+
+
 def read_screen(screen: str) -> dict:
     """What a chat's screen (`capture-pane -e`) shows. "draft": the unsent text on its input line ("" = empty,
     None = no input line on screen, e.g. a dialog or not a chat; "…" first: the box shows only its end; "…" last: the
     pane ends before the box does); "busy": a turn is running."""
+    if pending_prompt(screen):      # a dialog drawn between two rules read as a draft
+        return {"draft": None, "busy": False}
     lines = screen.rstrip("\n").split("\n")
     plain = [_SGR.sub("", x).strip() for x in lines]
     # a scrolled box's first shown line is wrapped text, not the prompt ("↑ 5 more  <title…> ─", 55x23)
@@ -514,7 +523,6 @@ def read_screen(screen: str) -> dict:
                                        or i + 1 < len(plain) and plain[i + 1].replace("\xa0", " ").startswith(("❯", ">"))))]
     # a document panel above the box leaves it no room: its lower rule is off the pane and the last rule is its
     # upper one. Read as a box of its own, the gap above it looked empty, and each pass pasted a message on top.
-    last = rules[-1] if rules else 0
     # Its rows are the prompt and indented text; a menu's "❯ 1. Yes" there is a dialog, never an input line.
     last = rules[-1] if rules else len(lines)
     under = [_SGR.sub("", x).replace("\xa0", " ") for x in lines[last + 1:]]
@@ -538,6 +546,7 @@ def read_screen(screen: str) -> dict:
     return {"draft": draft, "busy": busy}
 
 
+QUESTION_OPEN = "a question is open on its screen"      # nothing is typed or pressed there
 OWNER_QUIET_S = 20         # watch.owner_quiet_s: no key from a client looking at the pane for this long
 QUIET_GAP_S = 3.0          # AGENTRYKIT_QUIET_GAP: the input line must be empty on two looks this far apart
                            # (cfg watch.quiet_gap_s, set only by Home's own cfg; the env var still wins)
@@ -564,7 +573,10 @@ def _look(pane: str, closing: bool, ours: str = "") -> tuple[str, str]:
     if f and f[0] == "1":
         return "the pane is in copy-mode (scrolled back)", ""
     pid = f[1] if len(f) > 1 else pane
-    seen = read_screen(_capture(pane))
+    screen = _capture(pane)
+    if pending_prompt(screen):
+        return QUESTION_OPEN, pid
+    seen = read_screen(screen)
     if seen["draft"] and not _same(seen["draft"], ours):
         return "an unsent draft is on its input line", pid
     if seen["draft"] is None:
@@ -1125,7 +1137,8 @@ PROMPT_WAIT_S = 600
 PROMPT_CHECK_S = 300
 _PROMPT_Q = re.compile(r"Do you want to (proceed|make this edit|create|allow|run|overwrite|delete|fetch|use)\b")
 _PROMPT_YES = re.compile(r"^[\s│|]*❯\s*1\.\s*Yes\b")
-_PROMPT_FOOT = re.compile(r"Enter to confirm|Esc to cancel")
+_PROMPT_FOOT = re.compile(r"Enter to confirm|Esc to cancel", re.I)
+_CHOICE_FOOT = re.compile(r"Enter to select", re.I)
 _PROMPT_CURSOR = re.compile(r"^[\s│|]*❯\s*\S")
 _PROMPT_HEAD = re.compile(r"\?|found|trust", re.I)
 
@@ -1134,8 +1147,12 @@ def pending_prompt(screen: str) -> str | None:
     """The question when the bottom of a chat's screen shows a pending interactive prompt, else None: a
     permission prompt (the question, and a selected "❯ 1. Yes" just below it), or any Claude Code dialog with a
     live option cursor above its "Enter to confirm · Esc to cancel" footer ("New MCP server found", trust this
-    folder, ...). A prompt quoted higher up has no live option cursor."""
-    lines = [x for x in (screen or "").splitlines() if x.strip()][-40:]
+    folder, ...). A prompt quoted higher up, above a live input line, is not one. `screen` may carry styles
+    (`capture-pane -e`): with them the kit saw no question at all in the top chats."""
+    lines = [_SGR.sub("", x).replace("\xa0", " ") for x in (screen or "").splitlines()]
+    lines = [x for x in lines if x.strip()][-40:]
+    if _live_box([x.strip() for x in lines]):
+        return None
     for i, x in enumerate(lines):
         if _PROMPT_Q.search(x) and any(_PROMPT_YES.search(y) for y in lines[i + 1:i + 5]):
             ctx = [y for y in lines[max(0, i - 6):i + 1] if y.strip(" ─━│╭╮╰╯")]
@@ -1150,6 +1167,12 @@ def pending_prompt(screen: str) -> str | None:
             choice = win[cur[-1]].replace("❯", "").strip(" │|")
             return " ".join(f"{head.replace('│', ' ')} (selected: {choice})".split())[-300:]
     return None
+
+
+def own_choice(screen: str) -> bool:
+    """The open dialog is a question the chat itself asks (AskUserQuestion), not one of Claude Code's own."""
+    lines = [_SGR.sub("", x) for x in (screen or "").splitlines() if x.strip()]
+    return bool(pending_prompt(screen)) and any(_CHOICE_FOOT.search(x) for x in lines[-4:])
 
 
 def prompt_plan(seen: dict, now: float, state: dict, wait: float = PROMPT_WAIT_S) -> tuple[dict, list]:
@@ -1495,9 +1518,10 @@ def run(root: Path, interval: float | None = None, *, max_ticks: int | None = No
 
 
 def _main_check_poll(root: Path, cfg: dict) -> None:
-    from agentrykit import maincheck
+    from agentrykit import dayrules, maincheck
     maincheck.poll_once(root, cfg)
     maincheck.night_once(root, cfg)        # the night's full run
+    dayrules.night_once(root, cfg)         # the long runs that did not start by day
     maincheck.unchecked_once(root, cfg)    # retry a deferral, escalate main left unchecked
 
 

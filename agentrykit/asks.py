@@ -8,7 +8,7 @@
   net, one of the usual phrases. Claude Code's Stop hook calls it (`stop_main`); the ticker calls it as well
   (`scan`), for chats that started before the hook existed. Both may see the same turn: the second finds nothing to do.
 - needs.json is the list of open needs, across projects. Home is reminded of them until they are closed
-  (`ak home needs close <n>`), and SLACK_MIN before one runs out the owner gets it on Slack.
+  (`ak home needs close <n>`), and once more SLACK_MIN before one runs out. Home decides what the owner hears.
 
 Everything here only writes files: what goes to Home is put in its queue, which the ticker types within seconds.
 Run as `python3 -I asks.py stop` (guard.stop_command): the kit is put on the path from this file's place.
@@ -27,7 +27,7 @@ from pathlib import Path
 ROLES = ("assistant", "lead")
 ANSWER_MIN = 15             # a message from Home without an answer for this long is told to Home
 REMIND_MIN = 60             # Home hears of the needs still open this often
-SLACK_MIN = 60              # this long before a need runs out the owner gets it on Slack
+SLACK_MIN = 60              # this long before a need runs out Home hears it once more
 PART = 4000                 # characters of a final text per message: tmux refuses a much longer line
 KEEP = 300                  # answered messages and closed needs kept
 GUESSES = 3                 # open needs per project that were only guessed from a chat's words
@@ -551,19 +551,6 @@ def scan(now: _dt.datetime | None = None) -> list[str]:
     return did
 
 
-def _slack(n: dict, now: _dt.datetime) -> bool:
-    from agentrykit import util
-    box = home_dir() / "slack-outbox"
-    if not box.is_dir():
-        return False
-    stamp = f"need-{n['n']}-{int(now.timestamp())}"
-    text = (f"{n['project']} needs {n['who']}: {n['what']}\nUntil: {n['until']}\n"
-            f"It is still open. Closed with: ak home needs close {n['n']}")
-    util.atomic_write(box / f"{stamp}.json", json.dumps({"id": stamp, "kind": "owner_note", "text": text[:3000]},
-                                                        ensure_ascii=False) + "\n", mode=0o600)
-    return True
-
-
 def tick(now: _dt.datetime | None = None) -> list[str]:
     """One pass: the ends of turns, messages without an answer, needs that run out, the reminder."""
     from agentrykit import projects as PJ
@@ -585,10 +572,9 @@ def tick(now: _dt.datetime | None = None) -> list[str]:
             due = _time(n.get("due")) if n.get("due") else None
             if due and not n.get("slacked") and now >= due - _dt.timedelta(minutes=SLACK_MIN):
                 n["slacked"] = _iso(now)
-                ok = _slack(n, now)
-                if not ok:
-                    tell_home("ak", f"Runs out soon, and there is no Slack to tell the owner on: {line(n)}", now)
-                did.append(f"{n['project']}: need {n['n']} runs out soon; told the {'owner on Slack' if ok else 'main chat'}")
+                tell_home("ak", f"Runs out soon: {line(n)}. If it is the owner's to do, ask in plain words; "
+                                f"nothing went to the owner by itself.", now)
+                did.append(f"{n['project']}: need {n['n']} runs out soon; told the main chat")
         if any(_age(n.get("reminded") or n["at"], now) >= REMIND_MIN for n in rows):
             for n in rows:
                 n["reminded"] = _iso(now)
