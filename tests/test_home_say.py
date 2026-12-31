@@ -90,14 +90,14 @@ class HomeSayTest(Base):
 
     def test_urgent_is_tried_again_and_goes_before_the_waiting_ones(self):
         self.why = "an unsent draft is on its input line"
-        H.say("old", "slack")
+        H.say("old", "garden")
         naps = []
         with mock.patch("agentrykit.projects.time.sleep", side_effect=lambda s: naps.append(s) or setattr(self, "why", "")):
             rc, out, err = self.ak("home", "say", "now!", "--from", "slack", "--urgent")
         self.assertEqual((rc, out.strip()), (0, "typed into the Home chat"), err)
         self.assertEqual(naps, [PJ.URGENT_GAP_SEC])
         self.assertEqual(self.sent, [("%9", "[slack] now!")])
-        self.assertEqual([m["text"] for m in self.queue()], ["old"])       # keeps its own timing
+        self.assertEqual([m["text"] for m in self.queue()], ["old"])       # another sender's: keeps its own timing
         self.assertEqual([e["verb"] for e in self.log()][-3:], ["say", "say-not-sent", "say-delivered"])
 
     def test_urgent_with_no_home_chat_waits_without_tries(self):

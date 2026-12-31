@@ -256,6 +256,16 @@ class LimitScreenTest(StateCase):
         seen = D.limit_screens(workers, NOW, capture=lambda p: SCREEN if p == "%3" else "busy")
         self.assertEqual(seen, {"%3": NOW.replace(hour=15).isoformat()})
 
+    def test_a_chat_that_goes_on_by_itself_after_the_reset_is_left_alone(self):
+        """Claude Code waits in the open chat and continues; closing it would throw its work away."""
+        for line in ("Continuing automatically at 3:10am · esc to cancel", "Continuing shortly · esc to cancel"):
+            screen = f"Usage limit reached · limit resets 3:10am\n{line}\n❯ \n"
+            self.assertIsNotNone(D.limit_screen(screen, NOW))
+            self.assertEqual(D.limit_screens([{"pane": "%3", "ticket": "T-1"}], NOW, capture=lambda p: screen), {})
+        # the wait was cancelled: nobody continues it, so the kit does
+        off = "Usage limit reached · limit resets 3:10am\nAutomatic continue cancelled. Your session will wait for you\n"
+        self.assertIn("%3", D.limit_screens([{"pane": "%3", "ticket": "T-1"}], NOW, capture=lambda p: off))
+
 
 class PausedTest(StateCase):
     """Without the ticker, `ak dispatch --dry-run` on a paused project said "start T-1"."""

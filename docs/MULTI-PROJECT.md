@@ -98,7 +98,7 @@ With Home open you do not start them yourself. The machine ticker (`ak home tick
 - a ticket went blocked or review and its Assistant is not running.
 
 It closes an Assistant after the project's `lead.idle_close_min` (when its config sets one; else Home's `idle_close_min`, 20; 0 = never) minutes with no new output, no board change, no
-waiting message and no worker of that project running. The next start reads the board, so nothing is
+waiting message, no worker of that project running and no background command or watch of the chat's own. The next start reads the board, so nothing is
 lost. The main chat itself never idle-closes while Home is open.
 
 A chat's own timers (Claude Code's reminders and self-paced loops) live inside the chat and do not fire while it is
@@ -158,7 +158,7 @@ ak projects act acme-app board add --role developer --title "Fix the login redir
 ak projects say acme-app "look at T-4 first"             # to its top chat
 ak projects say acme-app T-7 "use the staging key"       # to a running worker
 ak projects say acme-app "main is frozen" --fyi          # a note: no answer expected, starts no closed project
-ak projects say acme-app "stop the release" --urgent     # not typed at once: tried again for 30 s, then first in line; also `ak home say`
+ak projects say acme-app "stop the release" --urgent     # not typed at once: tried again for 30 s, then first in line, after what you sent before it; also `ak home say`
 ak projects say acme-app "night run is done" --reminder    # from a script a chat left running: its own reminder, starts it
 ak home needs                                            # what projects need from you or Home; Home's messages without an answer
 ak home needs close 3                                    # done (the project itself, Home or you)

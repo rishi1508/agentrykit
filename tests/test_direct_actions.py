@@ -215,7 +215,7 @@ class SayTest(DirectBase):
     def test_an_older_message_on_the_line_is_finished_before_the_urgent_one(self):
         from test_watcher import TestDelivery, idle
         key = R.resolve("acme-app").key
-        PJ.queue(key, "assistant", "x", "waits")
+        PJ.queue(key, "assistant", "y", "waits")
         PJ.queue(key, "assistant", "x", "on the line", pending=True)
         PJ.queue(key, "assistant", "x", "now", urgent=True)
         p, sent = TestDelivery.tmux(None, idle)
@@ -224,6 +224,19 @@ class SayTest(DirectBase):
             HT._deliver_outbox(key, "assistant", "%7", self.root, urgent=True)
         self.assertEqual(sent.st["submitted"], ["[x] on the line", "[x] now"])
         self.assertEqual([m["text"] for m in self.left()], ["waits"])
+
+    def test_what_the_sender_wrote_before_its_urgent_message_goes_in_ahead_of_it(self):
+        from test_watcher import TestDelivery, idle
+        key = R.resolve("acme-app").key
+        for by, text, kw in (("y", "other", {}), ("x", "one", {}), ("x", "two", {}), ("x", "see the two before", {"urgent": True}),
+                             ("x", "later", {})):
+            PJ.queue(key, "assistant", by, text, **kw)
+        for only, want in ((True, ["[x] one", "[x] two", "[x] see the two before"]), (False, ["[y] other", "[x] later"])):
+            p, sent = TestDelivery.tmux(None, idle)
+            with p:
+                HT._deliver_outbox(key, "assistant", "%7", self.root, urgent=only)
+            self.assertEqual(sent.st["submitted"], want)
+        self.assertEqual(self.left(), [])
 
     def test_stopping_an_urgent_send_loses_nothing(self):
         from test_watcher import DRAFT

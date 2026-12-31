@@ -4,6 +4,7 @@ import datetime as _dt
 import json
 import os
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
@@ -319,6 +320,36 @@ class TwoProjectTickTest(Base):
         self.assertEqual(self.windows(), {self.sess("alpha"): ["home", "status", "developer"]})
         self.chat("alpha", mode=False)                              # the person is done: now it closes
         self.assertTrue([d for d in HT.tick(at(25)) if "sent /exit" in d])
+
+    def test_a_chat_whose_background_command_still_runs_stays_open(self):
+        t1 = self.board("alpha").add("developer", "x")["id"]
+        HT.tick(at(0))
+        self.board("alpha").update(t1, status="done", by="someone")
+        HT.tick(at(1))
+        with mock.patch.object(HT, "_background", return_value=True):
+            self.assertEqual([d for d in HT.tick(at(30)) if "stays open: a background command" in d],
+                             ["alpha: alpha's Assistant is idle but stays open: a background command of its own still runs"])
+            self.assertEqual(HT.tick(at(31)), [])                   # said once
+        self.assertTrue([d for d in HT.tick(at(32)) if "sent /exit" in d])
+
+    def test_a_background_command_is_a_shell_under_the_chat_and_its_servers_are_none(self):
+        def look(*kids):
+            code = ("import subprocess, sys, time\nks = [subprocess.Popen(['/bin/sh', '-c', k], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) for k in sys.argv[1:]]\n"
+                    "print('up', flush=True)\nsys.stdin.read()\n[k.kill() for k in ks]\n[k.wait() for k in ks]")
+            chat = subprocess.Popen([sys.executable, "-c", code, *kids], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            try:
+                chat.stdout.readline()
+                real = subprocess.run
+                with mock.patch("agentrykit.reap._chat_pids", lambda pid, host: [pid]), mock.patch.object(
+                        HT.subprocess, "run", lambda a, **k: subprocess.CompletedProcess(a, 0, f"{chat.pid}\n", "")
+                        if a[0] == "tmux" else real(a, **k)):
+                    return HT._background("%1")
+            finally:
+                chat.communicate()
+        server, watch = "read x", "true /home/x/.claude/shell-snapshots/snapshot-bash-1.sh; read x"
+        self.assertFalse(look())
+        self.assertFalse(look(server))
+        self.assertTrue(look(server, watch))
 
     def test_a_working_chat_is_not_closed_and_dry_run_changes_nothing(self):
         self.board("alpha").add("developer", "x")
