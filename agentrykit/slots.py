@@ -601,6 +601,23 @@ def _ended_by_signal():
             signal.signal(s, h)
 
 
+@contextlib.contextmanager
+def _own_or_beside(root: Path, kind: str, cfg: dict, **kw):
+    """The project's slot for a run that has the machine's turn, or the number after them once others hold them all.
+    Asked while it waits too: of two that start in one moment both saw the slot free, and the one that lost it stood
+    still in the machine's second place until the first had ended."""
+    beside = slot_count(cfg, kind) + SHORT_BESIDE
+    slot = acquire(root, kind, cfg, handoff=lambda: beside if len(holders(root, kind)) >= slot_count(cfg, kind) else None, **kw)
+    try:
+        idx = slot.__enter__()
+    except HandedOff:
+        yield beside
+        return
+    with contextlib.ExitStack() as x:
+        x.push(slot.__exit__)
+        yield idx
+
+
 def run_in_slot(root: Path, kind: str, cmd: list[str] | str, *, cfg: dict | None = None,
                 priority: int = 0, label: str = "", wait_max: float | None = None,
                 max_hold: float | None = None, cwd: str | None = None, full: bool | None = None, replace: bool = False,
@@ -655,8 +672,7 @@ def run_in_slot(root: Path, kind: str, cmd: list[str] | str, *, cfg: dict | None
         # the short lane runs beside a heavy job that may hold the project's slot, so it takes the number after them
         # so does the project's second run at a time, when its first one holds the project's only slot
         with _ended_by_signal(), turn as mine, contextlib.nullcontext(slot_count(cfg, kind) + mine - SHORT) if is_short(mine) \
-                else contextlib.nullcontext(slot_count(cfg, kind) + SHORT_BESIDE) if mine is not None and kind == "heavy" \
-                and len(holders(root, kind)) >= slot_count(cfg, kind) else acquire(
+                else (_own_or_beside if mine is not None and kind == "heavy" else acquire)(
                 root, kind, cfg, priority=priority, label=label, mem_floor_gb=None if mine is None else 0,
                 wait_max=None if wait_max is None else max(60 if patient else 0, wait_max - (time.monotonic() - asked))) as idx:
             if full and (why := nightly.refusal(root, cfg, suite=_what(cmd))):     # another one ran while this waited

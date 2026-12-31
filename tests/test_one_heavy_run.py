@@ -458,6 +458,21 @@ class TwoAtATime(Base):
         self.assertTrue(until(lambda: len(self.lines()) == 4), (self.lines(), self.errors))
         self.assertTrue(self.overlap(), self.lines())
 
+    def test_two_that_start_in_one_moment_do_not_wait_for_the_projects_slot(self):
+        real, both = slots._picking, threading.Barrier(2)
+
+        @contextlib.contextmanager
+        def together(root):             # both looked, and saw the project's slot free
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both.wait(3)
+            with real(root):
+                yield
+        with mock.patch.object(slots, "_picking", together):
+            for n in "xy":
+                self.spawn(self.job, self.a, n, 8, cwd=self.tree(n))
+            self.assertTrue(until(lambda: len(self.lines()) == 2), (self.lines(), self.errors))
+        self.assertTrue(self.overlap(), self.lines())
+
     def test_the_next_free_place_is_the_other_projects(self):
         for n, secs in (("a1", 5), ("a2", 14)):
             self.spawn(self.job, self.a, n, secs, cwd=self.tree(n))

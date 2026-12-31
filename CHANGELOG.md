@@ -42,6 +42,7 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
 - `ak load` counts a project's own background services under its tests.
 - A red main check is cleared when the same check passes by hand on a newer commit of main.
 - The auto-compact setting says at which size a chat really compacts, about 32k below the set limit.
+- Two runs of one project that start in the same moment no longer wait for each other while two may run.
 - The guard refuses a delete that Claude Code would stop the chat on (`rm $A/$b`, `$A/{b,c}`, `$A/*`) and names the spelling that passes.
 - The safety text of every chat says how to delete without stopping on a question: a literal path or `"${S:?}"`.
 - A test run that the short lane stopped as too long keeps its place in the queue until it had one full turn, at most 4 hours and only while its chat is there.
