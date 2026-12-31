@@ -4,7 +4,8 @@
 - tests / waiting for a slot: every turn in the machine's test queue (`_home/test-times.jsonl`, written by
   slots.machine_gate), plus test runs in the cloud and the runs that still wait
 - waiting for a person: while at least one question to the owner was open (needs.json)
-- red until repaired: from a red gate to that ticket's merge, from a red main check to the next green one"""
+- red until repaired: from a red gate to that ticket's merge, from a red main check to the merge of its repair ticket
+- waiting for the night check: from that merge to the next check of main; red again, the red goes on from there"""
 from __future__ import annotations
 
 import datetime as _dt
@@ -87,8 +88,9 @@ def _built(stamps: list[tuple[str, float]]) -> float:
     return total
 
 
-def _red(events: list[dict], end: float) -> list[tuple[float, float]]:
-    spans, since, main = [], {}, 0.0
+def _red(events: list[dict], end: float) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """(red until repaired, repaired but not yet proven by a check of main)."""
+    spans, proof, since, main, fix, merged = [], [], {}, 0.0, "", 0.0
     for e in events:
         t, kind = _ts(e.get("ts")), e.get("kind")
         if kind in ("gate_failed", "gate_timeout"):
@@ -96,17 +98,27 @@ def _red(events: list[dict], end: float) -> list[tuple[float, float]]:
                 since.setdefault(x, t)
         elif kind == "merged":
             spans += [(since.pop(x), t) for x in e.get("tickets") or () if x in since]
-        elif kind == "main_check_red":
-            main = main or t
-        elif kind == "main_check_green" and main:
-            spans.append((main, t))
-            main = 0.0
+            if main and fix in (e.get("tickets") or ()):
+                spans.append((main, t))
+                main, merged = 0.0, t
+        elif kind == "main_check_ticket":
+            fix = e.get("ticket") or ""
+        elif kind in ("main_check_red", "main_check_green"):
+            if merged:
+                proof.append((merged, t))
+                merged = 0.0
+            if kind == "main_check_red":
+                main = main or t
+            elif main:
+                spans.append((main, t))
+                main = 0.0
     # a ticket's red nobody merged within a day was dropped, not repaired
-    return spans + [(s, min(end, s + 86400)) for s in since.values()] + ([(main, end)] if main else [])
+    return (spans + [(s, min(end, s + 86400)) for s in since.values()] + ([(main, end)] if main else []),
+            proof + ([(merged, end)] if merged else []))
 
 
 def day(root: Path, name: str, cfg: dict, date: _dt.date) -> dict:
-    """{built, tests, slot, person, red}: seconds of `date` (local midnight to midnight, or now); `quick`: how many
+    """{built, tests, slot, person, red, proof}: seconds of `date` (local midnight to midnight, or now); `quick`: how many
     runs took a minute or less, and how long those waited."""
     from agentrykit import tokens
     from agentrykit._ccommon import read_events
@@ -130,17 +142,19 @@ def day(root: Path, name: str, cfg: dict, date: _dt.date) -> dict:
     queue = slots._machine_waiters(slots.machine_dir()) if b >= time.time() - 60 else []
     still = sum(max(0.0, b - max(float(w["ts"]), a)) for w in queue if w.get("project") == name)
     quick = [float(r.get("wait") or 0) for r in turns if 0 < float(r.get("secs") or 0) <= QUICK_SEC]
+    red, proof = _red(events, b)
     return {"quick": [len(quick), sum(quick)], "built": _built([s for s in stamps if a <= s[1] < b]),
             "tests": sum(float(r.get("secs") or 0) for r in turns) + cloud,
             "slot": sum(float(r.get("wait") or 0) for r in turns) + still,
-            "person": _union(waits, a, b), "red": _union(_red(events, b), a, b)}
+            "person": _union(waits, a, b), "red": _union(red, a, b), "proof": _union(proof, a, b)}
 
 
 def line(name: str, d: dict) -> str:
     h = lambda k: f"{d[k] / 3600:.1f} h"  # noqa: E731
     return (f"{name}: built {h('built')}, tests {h('tests')}, waited for a test slot {h('slot')} "
             f"(of it {d['quick'][1] / 3600:.1f} h before {d['quick'][0]} runs of a minute or less), "
-            f"waited for a person {h('person')}, red until repaired {h('red')}")
+            f"waited for a person {h('person')}, red until repaired {h('red')}"
+            + (f", repaired and waiting for the night check {h('proof')}" if d["proof"] >= 180 else ""))
 
 
 def report(date: _dt.date) -> list[str]:

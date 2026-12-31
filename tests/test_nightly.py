@@ -434,7 +434,7 @@ class WhereTheTimeWent(Repo):
         with mock.patch("agentrykit.tokens.scan", lambda *a, **kw: recs), \
                 mock.patch("agentrykit._ccommon.read_events", lambda *a, **kw: events):
             d = worktime.day(self.root, "a", self.cfg, date)
-        self.assertEqual(d, {"built": 600, "tests": 600, "slot": 1200, "quick": [1, 600], "person": 1800, "red": 3000})
+        self.assertEqual(d, {"built": 600, "tests": 600, "slot": 1200, "quick": [1, 600], "person": 1800, "red": 3000, "proof": 0})
         self.assertEqual(worktime.line("a", d), "a: built 0.2 h, tests 0.2 h, waited for a test slot 0.3 h (of it 0.2 h before 1 runs of a minute or less), "
                                                 "waited for a person 0.5 h, red until repaired 0.8 h")
 
@@ -453,7 +453,20 @@ class WhereTheTimeWent(Repo):
 
     def test_a_red_nobody_repaired_ends_after_a_day(self):
         red = {"ts": "2026-12-20T10:00:00+00:00", "kind": "gate_failed", "tickets": ["T-1"]}
-        self.assertEqual([e - s for s, e in worktime._red([red], worktime._ts("2026-12-27T00:00:00+00:00"))], [86400])
+        self.assertEqual([e - s for s, e in worktime._red([red], worktime._ts("2026-12-27T00:00:00+00:00"))[0]], [86400])
+
+    def test_red_main_ends_with_the_repairs_merge_and_the_wait_for_the_check_stands_apart(self):
+        ev = lambda h, kind, **kw: {"ts": f"2026-12-20T{h:02}:00:00+00:00", "kind": kind, **kw}  # noqa: E731
+        hours = lambda evs: [[(e - s) / 3600 for s, e in x]  # noqa: E731
+                             for x in worktime._red(evs, worktime._ts("2026-12-20T20:00:00+00:00"))]
+        evs = [ev(1, "main_check_red"), ev(1, "main_check_ticket", ticket="T-9"), ev(2, "merged", tickets=["T-8"]),
+               ev(4, "merged", tickets=["T-9"])]
+        self.assertEqual(hours(evs[:3]), [[19], []])                    # another ticket's merge repairs nothing
+        self.assertEqual(hours(evs), [[3], [16]])
+        self.assertEqual(hours([*evs, ev(9, "main_check_green")]), [[3], [5]])
+        self.assertEqual(hours([*evs, ev(9, "main_check_red")]), [[3, 11], [5]])     # it was none: red goes on
+        d = {k: 0 for k in ("built", "tests", "slot", "person")} | {"quick": [0, 0], "red": 10800, "proof": 18000}
+        self.assertTrue(worktime.line("a", d).endswith("red until repaired 3.0 h, repaired and waiting for the night check 5.0 h"))
 
     def test_old_turns_are_dropped(self):
         with mock.patch.object(worktime.time, "time", lambda: time.monotonic() * 0 + 1000.0):

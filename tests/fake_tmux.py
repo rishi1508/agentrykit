@@ -41,7 +41,7 @@ def find_pane(st, target):
 
 
 def fmt(text, sn, w, p):
-    vals = {"session_name": sn or "", "pane_id": p["id"], "pane_pid": "1", "window_name": w["name"], "window_id": w["id"],
+    vals = {"session_name": sn or "", "pane_id": p["id"], "pane_pid": "0", "window_name": w["name"], "window_id": w["id"],
             "pane_in_mode": "1" if p.get("mode") else "0", "pane_dead": "0",
             "pane_start_command": p.get("cmd") or ("python -m agentrykit launch top --here" if p.get("claude") else "python -m agentrykit board list")}
     vals.update(p.get("opts", {}))             # pane user options (@ak_idle, ...)

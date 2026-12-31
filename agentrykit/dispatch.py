@@ -275,6 +275,7 @@ def _died_at_start(t: dict, now: _dt.datetime) -> bool:
 # ---------------------------------------------------------------- the usage-limit screen
 _LIMIT_WORDS = re.compile(r"usage limit reached|(?:hit|reached) your (?:\w+[- ])?limit|"
                           r"(?:5-hour|session|weekly|daily|opus) limit reached", re.I)
+_WAITS_ITSELF = re.compile(r"continuing (?:automatically|shortly)", re.I)     # Claude Code goes on after the reset
 _LIMIT_RESET = re.compile(r"\breset(?:s|ting)?(?: at| on)?\s+(?:(?P<mon>[A-Z][a-z]{2})\w*\s+(?P<day>\d{1,2}),?\s*(?:at\s+)?)?"
                           r"(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)\b", re.I)
 _RESULT = re.compile(r"^ {0,2}(?:⏺|●|⎿)")
@@ -310,7 +311,8 @@ def limit_screen(text: str, now: _dt.datetime) -> str | None:
 
 
 def limit_screens(workers: list[dict], now: _dt.datetime, capture=None) -> dict[str, str]:
-    """pane -> limited until, for the worker chats (tmux panes only) that show the limit screen."""
+    """pane -> limited until, for the worker chats (tmux panes only) that show the limit screen. One that waits for the
+    reset and then goes on by itself is left alone: closed, it would lose what it knows."""
     if capture is None:
         from agentrykit import launch as L
 
@@ -322,7 +324,10 @@ def limit_screens(workers: list[dict], now: _dt.datetime, capture=None) -> dict[
         if not pane.startswith("%"):
             continue
         try:
-            until = limit_screen(capture(pane), now)
+            text = capture(pane)
+            until = limit_screen(text, now)
+            if until and _WAITS_ITSELF.search("\n".join([ln for ln in text.splitlines() if ln.strip()][-LIMIT_SCREEN_LINES:])):
+                continue
         except Exception:  # noqa: BLE001 - no tmux, a pane that just went: nothing to read
             continue
         if until:

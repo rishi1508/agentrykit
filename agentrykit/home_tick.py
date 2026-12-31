@@ -21,7 +21,7 @@ Every `home.tick_sec` (projects.toml [home], default 30) one pass:
    this pass gets them on the next one, once it has booted).
 4. Idle close after `lead.idle_close_min` (when the project sets it, else `[home] idle_close_min`; 20; 0 = never): no new transcript bytes, no board note by
    the top chat, no waiting message, no worker of that project running and no queued work it has slots
-   for. Close = type `/exit`; a later pass (>= 10 s on) kills that window only, by its window id (the
+   for, no background command or watch of the chat still running. Close = type `/exit`; a later pass (>= 10 s on) kills that window only, by its window id (the
    board pane beside the chat outlives /exit). The next start reads the board, so nothing is lost.
 5. Home's main chat that exited (its pane closed or dead) while Home runs is started again, same chat, at most
    3 times an hour (logins.keep_home).
@@ -338,16 +338,19 @@ def _is_done(root: Path, tid: str) -> bool:
 
 def _urgent_first(msgs: list[dict], pane: str, only: bool) -> list[dict]:
     """The urgent messages before all others, but behind one of ours that still sits on the input line:
-    nothing can be typed until its Enter is taken. `only`: leave the others out."""
+    nothing can be typed until its Enter is taken. What the same sender wrote before its urgent message goes in ahead
+    of it: it often refers to that. `only`: leave the others out."""
     from agentrykit import watcher as W
     if not any(m.get("urgent") for m in msgs):
         return [] if only else msgs
     ident = W.pane_ident(pane) if any(m.get("pending") for m in msgs) else ""
+    last = {m.get("by"): i for i, m in enumerate(msgs) if m.get("urgent")}      # sender -> its last urgent one
+    first = [m for i, m in enumerate(msgs) if i <= last.get(m.get("by"), -1)]
 
     def rank(m: dict) -> int:
         if m.get("pending") and m.get("pending_in", ident) == ident:
             return 0
-        return 1 if m.get("urgent") else 2
+        return 1 if any(m is x for x in first) else 2
     return sorted((m for m in msgs if not only or rank(m) < 2), key=rank)
 
 
@@ -606,6 +609,16 @@ def _window_of(pane: str) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def _background(pane: str) -> bool:
+    """A background command or watch of the chat in `pane` still runs. It would end with the chat, and nobody would
+    hear what it waited for. Claude Code runs each one as a shell of its own that loads the chat's shell snapshot."""
+    from agentrykit import reap
+    host = reap.Host()
+    r = subprocess.run(["tmux", "-u", "display-message", "-p", "-t", pane, "#{pane_pid}"], capture_output=True, text=True)
+    return any("/shell-snapshots/" in host.cmdline(c)
+               for p in reap._chat_pids(r.stdout.strip(), host) for c in host.children(p))
+
+
 def _kill_window(window: str) -> None:
     """Kill the top chat's window by its id (the board pane beside the chat outlives /exit). Never by name."""
     if window.startswith("@"):
@@ -755,6 +768,10 @@ def _tick(now: _dt.datetime | None = None, *, dry_run: bool = False) -> list[str
                 line = "" if dry_run else _keep_open(s, prev, cur, lost, "Set the timer again there, or close the chat yourself.")
                 if line:
                     did.append(line)
+            elif idle and _background(pane):
+                cur["background"] = True
+                if not (prev or {}).get("background"):
+                    did.append(f"{s['name']}: {s['top_name']} is idle but stays open: a background command of its own still runs")
             elif idle and not _due(timers, now + _dt.timedelta(minutes=TIMER_SOON_MIN)):
                 window = "" if dry_run else _window_of(pane)
                 if dry_run or (window and _send_exit(pane)):

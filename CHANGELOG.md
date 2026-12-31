@@ -43,6 +43,10 @@ All notable changes. The format follows [Keep a Changelog](https://keepachangelo
 - A red main check is cleared when the same check passes by hand on a newer commit of main.
 - The auto-compact setting says at which size a chat really compacts, about 32k below the set limit.
 - Two runs of one project that start in the same moment no longer wait for each other while two may run.
+- A chat with a background command or watch of its own still running is not closed for being idle; the ticker's log says so once.
+- A worker chat at the usage limit that waits for the reset and goes on by itself is not closed and started again.
+- What a sender wrote before its urgent message goes in ahead of it, not after it.
+- `ak home times`: a red main check counts as red until its repair is merged; the time from there to the next check of main stands apart as waiting for the night check.
 - The guard refuses a delete that Claude Code would stop the chat on (`rm $A/$b`, `$A/{b,c}`, `$A/*`) and names the spelling that passes.
 - The safety text of every chat says how to delete without stopping on a question: a literal path or `"${S:?}"`.
 - A test run that the short lane stopped as too long keeps its place in the queue until it had one full turn, at most 4 hours and only while its chat is there.
