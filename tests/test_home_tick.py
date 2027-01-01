@@ -42,14 +42,19 @@ class WatcherDownTest(unittest.TestCase):
         self.assertTrue(HT.watcher_down(snap(workers=2, watcher=False)))
         self.assertFalse(HT.watcher_down(snap(top_pane="%1", watcher=True)))
         self.assertFalse(HT.watcher_down(snap(watcher=False)), "nothing runs: `ak down` left it off")
-        self.assertFalse(HT.watcher_down(snap(top_pane="%1", watcher=False, paused=True)), "`ak stop` holds")
+        self.assertFalse(HT.watcher_down(snap(top_pane="%1", watcher=False, stopped=True)), "`ak stop` holds")
         self.assertFalse(HT.watcher_down(snap(top_pane="%1", watcher=False, missing=True)))
 
 
 class ShouldStartTest(unittest.TestCase):
     def test_a_waiting_message_starts_it_without_slots_but_not_when_stopped(self):
         self.assertIn("1 message", HT.should_start(snap(outbox=1), 0, {}))
-        self.assertEqual(HT.should_start(snap(outbox=1, paused=True), 0, {}), "")   # waits for `ak resume`
+        self.assertEqual(HT.should_start(snap(outbox=1, paused=True, stopped=True), 0, {}), "")   # waits for `ak resume`
+
+    def test_a_pause_holds_the_work_but_not_a_message_or_a_timer(self):
+        self.assertIn("1 message", HT.should_start(snap(outbox=1, paused=True), 0, {}))
+        self.assertEqual(HT.should_start(snap(outbox=1, outbox_fyi=1, paused=True), 0, {}), "")
+        self.assertEqual(HT.should_start(snap(attention=["T-2"], paused=True), 0, {"attention": []}), "")
 
     def test_queued_work_starts_it_only_with_an_allotment(self):
         self.assertIn("2 queued", HT.should_start(snap(queued=2), 1, {}))
@@ -283,7 +288,7 @@ class TwoProjectTickTest(Base):
         self.assertEqual(self.watchers, ["alpha"], "beta is not running: its watcher stays down")
         self.assertEqual(HT.tick(at(1), dry_run=True), ["alpha: restarted its watcher (it had stopped)"])
         self.assertEqual(self.watchers, ["alpha"], "dry run starts nothing")
-        R.set_paused("alpha", True)                               # `ak stop`: the watcher stays down
+        R.set_paused("alpha", True, stopped=True)                 # `ak stop`: the watcher stays down
         self.assertNotIn("alpha: restarted its watcher (it had stopped)", HT.tick(at(1, 30)))
         self.assertEqual(self.watchers, ["alpha"])
 
@@ -380,6 +385,49 @@ class TwoProjectTickTest(Base):
         self.assertEqual([(r["name"], r.get("allot"), r["missing"]) for r in ov["projects"]],
                          [("alpha", 0, False), ("beta", None, True)])
         self.assertEqual(self.windows(), {})
+
+    def test_a_pause_for_a_usage_window_ends_with_it_and_only_that_one(self):
+        end = at(60).isoformat()
+        def tick(m, resets, pct=5.0):
+            wins = (CAP.Window("five_hour", pct, resets),) if resets is not None else (CAP.Window("week", 50.0, ""),)
+            with mock.patch.object(HT, "_usage", return_value=CAP.Usage(windows=wins)):
+                return HT.tick(at(m))
+        def paused():
+            return [p.paused for p in R.load()]
+        R.pause_for_window("alpha", end)
+        R.set_paused("beta", True)                                  # a person's
+        self.assertEqual(R.pause_for_window("beta", end).pause_window, "", "theirs stays theirs")
+        tick(30, end, 88.0)
+        tick(61, at(60, 40).isoformat(), 88.0)                      # an old reading, the time a little off
+        with mock.patch.object(HT, "_usage", return_value=None):
+            HT.tick(at(62))
+        self.assertEqual(paused(), [True, True])
+        self.assertTrue(any("resumed" in d for d in tick(63, at(360).isoformat())))
+        self.assertEqual(paused(), [False, True])
+        R.pause_for_window("alpha", end)
+        R.set_paused("alpha", True)                                 # a person pauses it again on top: theirs now
+        tick(64, at(360).isoformat())
+        self.assertEqual(paused(), [True, True])
+        R.set_paused("alpha", False)
+        R.pause_for_window("alpha", end)
+        R.set_paused("alpha", True, stopped=True)                   # `ak stop`
+        tick(65, at(360).isoformat())
+        self.assertTrue(R.resolve("alpha").stopped)
+        R.set_paused("alpha", False)
+        R.pause_for_window("alpha", end)
+        tick(50, None)
+        self.assertTrue(R.resolve("alpha").paused)
+        tick(66, None)                                              # the new window is untouched: no reset time yet
+        self.assertFalse(R.resolve("alpha").paused)
+
+    def test_cli_pause_until_window(self):
+        u = CAP.Usage(windows=(CAP.Window("five_hour", 85.0, at(60).isoformat()),))
+        with mock.patch.object(HT, "usage_now", return_value=u):
+            self.assertIn("goes on by itself", self.ak("projects", "pause", "alpha", "--until-window")[1])
+        self.assertEqual(R.resolve("alpha").pause_window, at(60).isoformat())
+        with mock.patch.object(HT, "usage_now", return_value=None):
+            self.assertNotEqual(self.ak("projects", "pause", "beta", "--until-window")[0], 0)
+        self.assertFalse(R.resolve("beta").paused)
 
     def test_cli_once_and_status(self):
         rc, out, _ = self.ak("home", "tick", "--once")

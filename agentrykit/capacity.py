@@ -21,7 +21,7 @@ from pathlib import Path
 from agentrykit import util
 from agentrykit._ccommon import cfg_get
 
-WEIGHTS = {"high": 3, "normal": 2, "low": 1}
+WEIGHTS = {"first": 1000, "high": 3, "normal": 2, "low": 1}    # first: served before all others
 DEFAULT_TARGET = 85
 ALLOT_MAX_AGE = _dt.timedelta(minutes=5)
 WINDOW_HOURS = {"5h": 5.0, "7d": 168.0}
@@ -32,7 +32,7 @@ USAGE_COMMAND_TIMEOUT = 10.0
 @dataclass(frozen=True)
 class Demand:
     id: str
-    priority: str = "normal"       # high | normal | low
+    priority: str = "normal"       # first | high | normal | low
     queued: int = 0
     running: int = 0
     paused: bool = False
@@ -79,6 +79,7 @@ def _parse(ts: str) -> _dt.datetime | None:
     return t if t.tzinfo else t.astimezone()
 
 
+FIVE_HOUR_NAMES = ("five_hour", "5h")
 WEEKLY_NAMES = ("week", "7d", "seven_day")     # login_usage writes "week"; a usage.command may say "7d"
 
 
@@ -98,8 +99,10 @@ def weekly_stopped(usage: Usage | None, home: dict) -> Window | None:
     return next((w for w in usage.windows if w.name in WEEKLY_NAMES and w.used_pct >= weekly_stop(home)), None)
 
 
-def machine_slots(usage: Usage | None, home: dict, now: _dt.datetime) -> int:
-    """home.max_chats, cut so every window ends near pace_target_pct. The tightest window wins."""
+def machine_slots(usage: Usage | None, home: dict, now: _dt.datetime, cost: float | None = None) -> int:
+    """home.max_chats, cut so every window ends near pace_target_pct. The tightest window wins.
+    `cost` = % of the 5-hour window one running chat uses per hour (chat_cost): with it the slots are the number of
+    chats that reach the target just at the reset; without it the average pace is scaled down from the cap."""
     from agentrykit import registry as R
     cap = int(home.get("max_chats") or R.HOME_FIELDS["max_chats"][1])   # one default, the one settings shows
     target = float(home.get("pace_target_pct", DEFAULT_TARGET))
@@ -118,7 +121,11 @@ def machine_slots(usage: Usage | None, home: dict, now: _dt.datetime) -> int:
         hours = max(0.0, (reset - now).total_seconds() / 3600) if reset else 0.0
         proj = used + max(0.0, w.burn_pct_per_h) * hours
         n = cap
-        if proj > target:
+        if cost and w.name in FIVE_HOUR_NAMES and hours:
+            n = min(cap, round((target - used) / (cost * hours)))
+            if used < target - 5:
+                n = max(n, 1)
+        elif proj > target:
             n = math.floor(cap * (target - used) / (proj - used))
             if used < target - 5:
                 n = max(n, 1)
@@ -126,14 +133,15 @@ def machine_slots(usage: Usage | None, home: dict, now: _dt.datetime) -> int:
     return s
 
 
-def allot(projects: list[Demand], usage: Usage | None, home: dict, now: _dt.datetime) -> dict[str, int]:
+def allot(projects: list[Demand], usage: Usage | None, home: dict, now: _dt.datetime,
+          cost: float | None = None) -> dict[str, int]:
     """Worker slots per project id. Running workers count against their share; a share below
     `running` only blocks new starts. Deterministic for a given `now`. Ties rotate: every ROTATE_MIN
     minutes the next project (by id) is first in line for the odd slots, so equal projects all get a turn."""
     out = {p.id: 0 for p in projects}
     want = {p.id: 0 if p.paused else max(0, min(p.queued + p.running, p.own_max_chats)) for p in projects}
     weight = {p.id: WEIGHTS.get(p.priority, WEIGHTS["normal"]) for p in projects}
-    left = cap = machine_slots(usage, home, now)
+    left = cap = machine_slots(usage, home, now, cost)
     ids = sorted(out)
     turn = int(now.timestamp() // (ROTATE_MIN * 60))
     rank = {i: (n - turn) % len(ids) for n, i in enumerate(ids)}
@@ -169,6 +177,57 @@ def allot(projects: list[Demand], usage: Usage | None, home: dict, now: _dt.date
             out[p.id] = 1
             free -= 1
     return out
+
+
+# ---------------------------------------------------------------- what a chat costs
+COST_SPAN = 3600               # measured over the last hour,
+COST_MIN_SEC = 20 * 60         # from 20 minutes on,
+COST_MIN_CHAT_H = 1.0          # with at least one chat-hour in them
+COST_FLOOR = 2.0               # open chats that mostly wait look cheap; the next window must not start with a crowd
+COST_UNTIL = DEFAULT_TARGET    # from here on chats save and wait
+
+
+def five_hour(usage: Usage | None) -> Window | None:
+    return next((w for w in usage.windows if w.name in FIVE_HOUR_NAMES), None) if usage else None
+
+
+def window_over(mark: str, usage: Usage | None, now: _dt.datetime) -> bool:
+    """Does this reading show that the 5-hour window which ends at `mark` is over? Only a fresh reading counts: a later
+    reset time (10 minutes apart: the same window is not always reported to the second), or none once `mark` has passed."""
+    w, end = five_hour(usage), _parse(mark)
+    if usage is None or end is None:
+        return False
+    new = _parse(w.resets_at) if w else None        # no window: nobody has used the new one yet
+    return now >= end if new is None else new - end > _dt.timedelta(minutes=10)
+
+
+def chat_cost(usage: Usage | None, running: int, now: _dt.datetime, path: Path | None = None) -> float | None:
+    """% of the 5-hour window one running worker chat uses per hour, measured from the last hour's readings and kept
+    for the start of the next window. None = never measured. Main chats' use is in it: it has to fit in too.
+    Readings from the target on are left out: chats that save or wait for the reset would look cheap."""
+    p = path or home_state_dir() / "chat-cost.json"
+    try:
+        d = json.loads(p.read_text())
+        cost, rows = d.get("cost"), list(d.get("rows") or [])
+    except (OSError, ValueError, AttributeError):
+        d, cost, rows = {}, None, []
+    w = five_hour(usage)
+    if w is None:
+        return cost
+    t, key = now.timestamp(), f"{usage.source} {w.resets_at[:15]}"
+    if d.get("window") != key or (rows and (w.used_pct < rows[-1][1] or t - rows[-1][0] > 900)) or w.used_pct >= COST_UNTIL:
+        rows = []                          # another window or login, or the ticker stood still
+    if w.used_pct < COST_UNTIL and (not rows or t - rows[-1][0] >= 60):
+        rows.append([round(t), w.used_pct, running])
+    elif d.get("window") == key and rows:
+        return cost
+    rows = [r for r in rows if t - r[0] <= COST_SPAN]
+    chat_h = sum(a[2] * (b[0] - a[0]) for a, b in zip(rows, rows[1:])) / 3600
+    if rows and rows[-1][0] - rows[0][0] >= COST_MIN_SEC and chat_h >= COST_MIN_CHAT_H:
+        cost = round(max(COST_FLOOR, (rows[-1][1] - rows[0][1]) / chat_h), 2)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    util.atomic_write(p, json.dumps({"window": key, "cost": cost, "rows": rows}) + "\n")
+    return cost
 
 
 # ---------------------------------------------------------------- allot.json

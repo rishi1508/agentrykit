@@ -607,7 +607,38 @@ def _cmd_priority(a) -> int:
     return 0
 
 
+def _ask_handover(p: R.Project, resets_at: str) -> list[str]:
+    """A worker chat that stands for over an hour wakes with its whole context at full price. Asked to hand over
+    now, its ticket goes on in a fresh chat after the pause. Nothing is stopped; the tickets asked are returned."""
+    until = _dt.datetime.fromisoformat(resets_at).astimezone()
+    if (until - _dt.datetime.now(_dt.timezone.utc)).total_seconds() < 3600:
+        return []
+    from agentrykit import board as B, launch as L, watcher as W
+    cfg, asked = B.kit_config(p.root), []
+    for w in L.parse_panes(L.panes(cfg) or []):
+        t = w["ticket"]
+        if not W.type_message(w["pane"], f"[ak] {p.name} pauses until {until:%H:%M} (usage window). Woken after that, this "
+                              "chat would pay for its whole context again. So stop at the next clean point, commit, run "
+                              f'`ak board requeue {t} --note "handover: state, branch, next step"`, then `ak retire`; a fresh '
+                              "chat goes on from there after the pause. If a job of yours still runs, let it end and note "
+                              "its result first.", cfg=cfg):
+            asked.append(t)
+    return asked
+
+
 def _cmd_pause(a) -> int:
+    if getattr(a, "until_window", False):
+        from agentrykit import capacity as CAP, home_tick as HT
+        w = CAP.five_hour(HT.usage_now())
+        if w is None or not w.resets_at:
+            raise R.RegistryError("the 5-hour window's reset time can't be read now; nothing was paused")
+        p = R.pause_for_window(a.name, w.resets_at)
+        said = _ask_handover(p, w.resets_at) if p.pause_window else []
+        print(f"{p.name}: " + (f"paused until the 5-hour window resets ({p.pause_window[:16].replace('T', ' ')}), then it "
+                               "goes on by itself" if p.pause_window else "already paused by somebody; left as it is"))
+        if said:
+            print("asked for a handover: " + ", ".join(said))
+        return 0
     p = R.set_paused(a.name, a.projects_cmd == "pause")
     print(f"{p.name}: {'paused (no worker slots)' if p.paused else 'resumed'}")
     return 0
@@ -675,13 +706,16 @@ def register(sub) -> None:
     q.add_argument("name", nargs="?", help="the project as the registry knows it (default: found by its name)")
     q.add_argument("path", nargs="?", help="its new folder (default: here)")
     q.set_defaults(func=_wrap(_cmd_relink))
-    q = s.add_parser("priority", help="set high | normal | low")
+    q = s.add_parser("priority", help="set first | high | normal | low")
     q.add_argument("name", help="name, key or path")
     q.add_argument("priority", choices=R.PRIORITIES)
     q.set_defaults(func=_wrap(_cmd_priority))
     for verb, hlp in (("pause", "no worker slots, still listed"), ("resume", "undo pause")):
         q = s.add_parser(verb, help=hlp)
         q.add_argument("name", help="name, key or path")
+        if verb == "pause":
+            q.add_argument("--until-window", action="store_true",
+                           help="only until the running 5-hour usage window resets; then the kit resumes it by itself")
         q.set_defaults(func=_wrap(_cmd_pause))
     q = s.add_parser("act", help="main acts on a project's board (add|set|requeue|claim), noted and logged")
     q.add_argument("name", help="name, key or path")

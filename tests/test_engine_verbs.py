@@ -259,7 +259,7 @@ class StoppedProjectTest(unittest.TestCase):
 
     def test_a_queued_message_does_not_start_a_stopped_projects_chat(self):
         from agentrykit import home_tick as HT
-        snap = {"chat": True, "top_pane": "", "outbox": 2, "paused": True, "queued": 0, "attention": []}
+        snap = {"chat": True, "top_pane": "", "outbox": 2, "paused": True, "stopped": True, "queued": 0, "attention": []}
         self.assertEqual(HT.should_start(snap, 0, None), "")
 
 

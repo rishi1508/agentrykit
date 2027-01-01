@@ -310,6 +310,11 @@ def limit_screen(text: str, now: _dt.datetime) -> str | None:
     return until.isoformat()
 
 
+def waits_itself(text: str) -> bool:
+    """The chat waits for its usage limit's reset and then goes on by itself."""
+    return bool(_WAITS_ITSELF.search("\n".join([ln for ln in text.splitlines() if ln.strip()][-LIMIT_SCREEN_LINES:])))
+
+
 def limit_screens(workers: list[dict], now: _dt.datetime, capture=None) -> dict[str, str]:
     """pane -> limited until, for the worker chats (tmux panes only) that show the limit screen. One that waits for the
     reset and then goes on by itself is left alone: closed, it would lose what it knows."""
@@ -326,7 +331,7 @@ def limit_screens(workers: list[dict], now: _dt.datetime, capture=None) -> dict[
         try:
             text = capture(pane)
             until = limit_screen(text, now)
-            if until and _WAITS_ITSELF.search("\n".join([ln for ln in text.splitlines() if ln.strip()][-LIMIT_SCREEN_LINES:])):
+            if until and waits_itself(text):
                 continue
         except Exception:  # noqa: BLE001 - no tmux, a pane that just went: nothing to read
             continue

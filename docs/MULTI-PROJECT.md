@@ -22,8 +22,10 @@ ak projects add ../docs-site --priority low  # register a project that was set u
 ak projects add ../shop-admin --parent shop  # ... as a child project of shop
 ak projects set shop-admin --parent none     # move it under another top-level project, or back to the top
 ak projects remove docs-site                 # forget it; its .agentrykit/ and state stay
-ak projects priority acme-app high           # high | normal | low
-ak projects pause acme-app                   # no new worker chats; still listed
+ak projects priority acme-app high           # first | high | normal | low
+ak projects pause acme-app                   # no new worker chats; messages and timers still reach its main chat
+ak projects pause acme-app --until-window    # the same, lifted by itself when the 5-hour usage window resets;
+                                             # over an hour away: worker chats are asked to hand over first
 ak projects resume acme-app
 ak projects rename acme-app shop             # see §6
 ```
@@ -131,11 +133,13 @@ ak home digest --since 18:00 --print   # a chosen cutoff (HH:MM or an ISO time),
 and writes `_home/allot.json`; each project's dispatch starts at most
 `min(limits.max_chats, its allotment)` workers.
 
-- **Weights:** high 3, normal 2, low 1. A share bigger than a project needs flows on to the others.
+- **Weights:** high 3, normal 2, low 1; a project set to `first` takes what it needs before all others. A share bigger than a project needs flows on to the others.
   Paused projects get 0. Ties are broken by project key, so the split is the same every time.
 - **Pacing:** the ticker aims for `[home] pace_target_pct` (85) of each usage window (`5h` and `7d`).
   A window at the target means no new starts (running workers finish); a window whose burn rate would
-  pass the target before it resets gets fewer slots. The tightest window wins.
+  pass the target before it resets gets fewer slots. The tightest window wins. For the 5-hour window the
+  ticker measures what one running chat really uses per hour (`_home/chat-cost.json`, the last hour) and allows
+  as many chats as reach the target just at the reset.
 - **Running workers are never stopped** by a smaller allotment; it only holds back new starts.
 - **Usage figures** come from the first of: a plugin's `usage` hook ([PLUGINS](PLUGINS.md));
   `capacity.usage_command` (a command printing usage JSON); an estimate from `capacity.window_tokens`

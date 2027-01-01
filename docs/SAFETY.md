@@ -322,10 +322,13 @@ are no per-person permissions yet.
   turns this off too.
 - `[home] one_heavy_run = 1` lets one heavy test run go at a time on the whole machine: gates, `ak slot run` heavy and browser
   jobs and main checks that run here. Order: while one run
-  goes at a time, first one run of a project that waited 30 minutes without a turn; then P0, a main check that waited 2 hours, the nearest `ak slot deadline`, ticket priority, arrival. Tests started
+  goes at a time, first one run of a project that waited 30 minutes without a turn; then a run with `--full-ok`, P0, a main check that waited 2 hours, the nearest `ak slot deadline`, ticket priority, arrival. Tests started
   without `ak slot run` are not seen by it.
   `= 2` lets a second one go beside it, when it is another project's and 8 GB of memory are free. While
-  no other project waits, the second may be the same project's, from another ticket and checkout. A ticket waits once:
+  no other project waits, the second may be the same project's, from another ticket and checkout. A run with
+  an `ak slot deadline` may take it past other projects' runs that are behind it in the queue, until one of those
+  projects has waited 30 minutes without a turn. `ak slot first --before PROJECT --until ... --why ...` lets this
+  project's waiting runs go before that one's until then, except in the short lane and for its runs with `--full-ok`. A ticket waits once:
   a second `ak slot run` of it is refused with one line while the first waits; `--replace` ends that one and takes its place.
 - `[home] short_lane_min = 3` opens a short lane beside that one run: a job whose last successful run took at
   most 3 minutes need not wait for the heavy one; without a successful run it does. A command

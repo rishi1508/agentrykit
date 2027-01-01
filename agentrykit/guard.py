@@ -2630,6 +2630,13 @@ def stop_command() -> str:
                                   f"{shlex.quote(sys.executable or 'python3')} -I {shlex.quote(f)} stop")
 
 
+def cutout_entry() -> dict:
+    """A worker chat's very long shell output arrives shortened (agentrykit/cutout.py)."""
+    f = os.path.join(os.path.dirname(os.path.realpath(__file__)), "cutout.py")
+    return {"matcher": "Bash", "hooks": [{"type": "command", "timeout": 10, "command":
+                                          f"{shlex.quote(sys.executable or 'python3')} -I {shlex.quote(f)}"}]}
+
+
 def statusfeed_command() -> str:
     """The chat's status line feeds Claude Code's own rate_limits into the usage cache (agentrykit/statusfeed.py),
     so a reading is never older than the last chat's refresh; it shows the owner's own status line, if any."""

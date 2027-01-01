@@ -57,7 +57,7 @@ TEAM_KEYS = ("lead.digest_minutes", "schedule.quiet_hours")
 _LABELS = {"lead.digest_minutes": "Digest window (minutes)", "schedule.quiet_hours": "Quiet hours"}
 PAUSED_UNTIL = "9999-01-01T00:00:00+00:00"     # a login paused by hand: "limited" until the owner resumes it
 # Item keys outside the project config: "home.<k>" = projects.toml [home], "registry.<k>" = this project's row.
-_PROJECT_KEYS = {"priority": "Order among your projects when slots are shared (high 3 : normal 2 : low 1)",
+_PROJECT_KEYS = {"priority": "Order among your projects when slots are shared (first: before all others; high 3 : normal 2 : low 1)",
                  "paused": "true = no new worker chats for this project; it stays listed"}
 _PREFIX = {"models": ("models.",), "caps": ("limits.",), "gate": ("commands.",), _LOGIN: ("claude.", "usage.", "dispatch.", *logins.get().settings_keys),
            "budget": ("budget.",), "watchdogs": ("watchdogs.",)}

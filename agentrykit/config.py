@@ -326,6 +326,9 @@ SCHEMA: dict[str, Field] = {
                                     choices=("bypass-with-guard", "acceptEdits", "default")),
     "launch.strict_mcp": Field("bool", True, "A role with connectors = false gets only its own MCP servers "
                                "(--strict-mcp-config); the role's servers always load"),
+    "launch.output_limit": Field("int", 10000, "Worker chats see a shell output longer than this many characters "
+                                 "shortened: its beginning and end, and where the full text lies. Diffs stay whole for "
+                                 "sub-agents and review tickets. 0 = never shortened", min=0),
     "launch.slash_commands": Field("bool", True, "Slash commands and the skills list in every chat (~4k tokens of context); "
                                    "false = off for all, or roles.<r>.slash_commands = false for one role"),
     "launch.chrome_roles": Field("list", [], "No longer used: no chat starts with --chrome; browser work goes through "

@@ -978,7 +978,7 @@ def set_deadline(key: str, at: float | None) -> None:
 
 
 def _machine_waiters(d: Path) -> list[dict]:
-    """The machine queue in turn order: P0, then a main check that waited AGED_SEC, then the nearest deadline of the
+    """The machine queue in turn order: a run with --full-ok (something live), P0, then a main check that waited AGED_SEC, then the nearest deadline of the
     waiter's tickets or project, then priority, then arrival. Each note with its `file` and its `deadline` (epoch or None)."""
     out, dl = [], deadlines()
     for _k, ts, pid, f in _queue_entries(d / "queue"):
@@ -991,7 +991,7 @@ def _machine_waiters(d: Path) -> list[dict]:
                             default=None)
         w["file"] = f
         w["aged"] = bool(w.get("ages")) and awake(ts) >= AGED_SEC
-        out.append(((0 if prio >= 2 else 1 if w["aged"] else 2, w["deadline"] or float("inf"), -prio, ts, pid), w))
+        out.append(((-1 if w.get("live") else 0 if prio >= 2 else 1 if w["aged"] else 2, w["deadline"] or float("inf"), -prio, ts, pid), w))
     return _owed_first(d, [w for _k, w in sorted(out, key=lambda x: x[0])])
 
 
@@ -1054,9 +1054,28 @@ def _tree(cwd: str | None = None) -> str:
     return str(next((p for p in (here, *here.parents) if (p / ".git").exists()), here))
 
 
+BESIDE = "a heavy run of this project is going and another project waits"
+
+
+def _yields(d: Path, waiters: list[dict], me: Path, mine: dict) -> str:
+    """`ak slot first`: why this run lets another project's go first ("" = it need not). Only while one of those could
+    start, or waits for nothing but the others; never a run with --full-ok."""
+    try:
+        f = json.loads((d / "first.json").read_text())
+        if mine.get("live") or mine["project"] not in f["before"] or time.time() >= f["until"]:
+            return ""
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if any(w.get("project") == f["project"] and w["file"] != me and (not w.get("hold") or w.get("why") == BESIDE) for w in waiters):
+        return f"{f['project']}'s runs go first until {time.strftime('%d %b %H:%M', time.localtime(f['until']))}"
+    return ""
+
+
 def _second(d: Path, waiters: list[dict], me: Path, mine: dict, n: int, why: str) -> str:
     """Why this run may not start beside or before the others now ("" = nothing against it). The second place is
-    another project's; while none waits, also this project's, from another ticket and checkout."""
+    another project's; while none waits, also this project's, from another ticket and checkout. A run with a
+    deadline needs to let only those others go first that are before it in the queue or whose project had no turn for
+    TURN_SEC."""
     going = [h for h in _holders(d) if not is_short(h["slot"])]
     if going and n < 2:
         return why
@@ -1064,10 +1083,13 @@ def _second(d: Path, waiters: list[dict], me: Path, mine: dict, n: int, why: str
     project = mine["project"]
     same = [h for h in going if h.get("project") == project]
     if same:
-        if any(w.get("project") != project for w in waiters):
-            return "a heavy run of this project is going and another project waits"
         if any(set(h.get("tickets") or ()) & set(mine["tickets"]) or (mine["tree"] and h.get("tree") == mine["tree"]) for h in same):
             return "a heavy run of the same ticket or checkout is going"
+        at = next((i for i, w in enumerate(waiters) if w["file"] == me and w.get("deadline")), None)
+        if any(w.get("project") != project and (at is None or i < at or awake(float(w.get("ts", 0))) >= TURN_SEC
+                                                and _no_turn(d, w.get("project", ""), TURN_SEC))
+               for i, w in enumerate(waiters)):
+            return BESIDE
     for w in waiters:
         if w["file"] == me:
             break
@@ -1140,7 +1162,7 @@ def machine_gate(label: str = "", *, on_wait=None, priority: int = 1, project: s
     qfile = d / "queue" / f"{time.time_ns()}-{me}.q"
     entry = {"pid": me, "priority": int(priority), "ts": time.time(), "label": label, "project": project,
              "tickets": list(tickets), "why": "", "hold": False, "ages": ages, "short": bool(short),
-             "tree": tree, "fair": True}
+             "tree": tree, "fair": True, "live": bool(os.environ.get("AK_SLOT_LIVE"))}
     if since:                       # it takes the place of one that waited since then
         entry["ts"] = since
     _rewrite(qfile, entry)
@@ -1156,7 +1178,7 @@ def machine_gate(label: str = "", *, on_wait=None, priority: int = 1, project: s
             if one_heavy() and in_use() and _holders(d):        # short ones and a second one too; everybody keeps their place
                 n = 0
             waiters = _machine_waiters(d)
-            hold = (ready() if ready else "") or (_second(d, waiters, qfile, entry, n, why) if n and two_heavy() else "")
+            hold = (ready() if ready else "") or _yields(d, waiters, qfile, entry) or (_second(d, waiters, qfile, entry, n, why) if n and two_heavy() else "")
             if (hold or why, bool(hold)) != (entry["why"], entry["hold"]):
                 entry.update(why=hold or why, hold=bool(hold))
                 _rewrite(qfile, entry)
@@ -1382,6 +1404,8 @@ def _cmd_run(args) -> int:
         return rc
     if dayrules.night_item():
         args.wait_max = None
+    if args.full_ok:
+        os.environ["AK_SLOT_LIVE"] = "1"        # `ak slot first` of another project does not hold it
     return run_in_slot(root, args.kind, cmd, cfg=cfg, full=full, replace=args.replace, priority=args.priority, label=args.label or "",
                        wait_max=args.wait_max, max_hold=(args.max_hold * 60 if args.max_hold else None))
 
@@ -1430,7 +1454,7 @@ def _cmd_spare(args) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("slot", help="run heavy work in a bounded slot (gate, heavy, browser, emulator)")
-    ss = p.add_subparsers(dest="slot_cmd", metavar="<run|status|deadline|spare|night|allow|day>")
+    ss = p.add_subparsers(dest="slot_cmd", metavar="<run|status|deadline|first|spare|night|allow|day>")
     r = ss.add_parser("run", help="wait for a slot, run the command, free the slot")
     r.add_argument("--kind", choices=KINDS, default="heavy")
     r.add_argument("--priority", type=int, default=0, help="higher goes first (default 0)")

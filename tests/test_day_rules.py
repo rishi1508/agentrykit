@@ -76,6 +76,19 @@ class ByDay(Base):
         self.start()
         self.assertEqual([i["state"] for i in self.list()], ["waiting"])       # the same run keeps its one place
 
+    def test_a_whole_project_may_run_up_to_so_many_minutes(self):
+        until = time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() + 7200))
+        with mock.patch("agentrykit._ccommon.repo_root", lambda: self.root), mock.patch("agentrykit.owner.chat_role", lambda: None):
+            self.ak("allow", "T-12", "--until", until, "--why", "x")
+            self.assertEqual(self.ak("allow", "project", "--until", until, "--why", "x")[0], 2, "it needs --max-min")
+            self.assertEqual(self.ak("allow", "project", "--max-min", "20", "--until", until, "--why", "x")[0], 0)
+            self.ran(self.CMD, 700, label="T-9 walk")
+            self.assertTrue(self.start(label="T-9 walk")[2], "12 minutes")
+            self.ran(self.CMD, 1500, label="T-12 walk")
+            self.assertFalse(self.start()[2], "25 minutes, although the ticket has an exception of its own")
+            self.ak("allow", "project", "--off")
+            self.assertTrue(self.start()[2])
+
     def test_the_same_run_of_another_ticket_counts(self):
         self.ran(self.CMD, 700, label="walk T-7")
         self.assertEqual(self.start(label="walk T-12")[0], 3)
