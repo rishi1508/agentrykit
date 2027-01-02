@@ -13,7 +13,8 @@ screen has not changed since the last look. A background shell ("1 shell still r
     the one on a client's screen.
   * its ticket is still in progress: closed after reap.busy_minutes (120), or reap.busy_lowmem_minutes (15) when
     free memory is under limits.mem_floor_gb + reap.lowmem_margin_gb. Never when the ticket is P0 or a release, the
-    chat has a live child process (a background shell), or something under it holds or waits for a heavy slot.
+    chat has a background shell of its own running, a question is open on its screen, it waits for the usage limit's
+    reset, or something under it holds or waits for a heavy slot.
     The ticket is requeued with a note; a fresh chat resumes from its notes.
 
 Orphan heavy-queue waiters (jobs that outlived the chat that queued them) are stopped too, when
@@ -213,6 +214,12 @@ def _chat_pids(pane_pid: str, host: Host) -> list[str]:
     return host.children(pane_pid)
 
 
+def background(chat: list[str], host: Host) -> bool:
+    """A background command or watch of the chat still runs. Claude Code runs each one as a shell of its own that loads
+    the chat's shell snapshot; a chat's other children are its plugins' servers, which always run."""
+    return any("/shell-snapshots/" in host.cmdline(c) for p in chat for c in host.children(p))
+
+
 # ---------------------------------------------------------------- one pass
 
 @dataclass
@@ -239,7 +246,9 @@ def _first_look(tail: list[str], h: str, now: float) -> dict:
 def find_idle(root: Path, cfg: dict, tickets: dict[str, dict], state: dict, host: Host,
               panes: list[dict] | None = None) -> tuple[list[Close], dict]:
     """Which chats to close. Returns (closes, new screen state). Changes nothing."""
+    from agentrykit import dispatch as D
     from agentrykit import launch as L
+    from agentrykit import watcher as W
     team = team_roles(cfg)
     now = host.now()
     sess = L.session_name(cfg)
@@ -278,7 +287,9 @@ def find_idle(root: Path, cfg: dict, tickets: dict[str, dict], state: dict, host
         if tid and status == "in-progress":
             if idle < busy_limit or urgent(t):
                 continue
-            if any(host.children(c) for c in chat):     # a live background shell (a gate wait, a build): work
+            if background(chat, host):                  # a live background shell (a gate wait, a build): work
+                continue
+            if W.pending_prompt(screen) or D.waits_itself(screen):  # it waits for a person, or for the limit's reset
                 continue
             if heavy is None:
                 heavy = queue_pids(root, cfg, host, holders=True)

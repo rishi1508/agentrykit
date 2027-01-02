@@ -32,6 +32,49 @@ def cfg(**over):
     return B.normalise(B._merge(t, over))
 
 
+class ChatCostTest(unittest.TestCase):
+    def setUp(self):
+        self.p = Path(tempfile.mkdtemp()) / "chat-cost.json"
+
+    def run_for(self, minutes, per_h, chats, used=0.0, start=0, left=5.0):
+        cost = None
+        for m in range(minutes + 1):
+            at = NOW + dt.timedelta(minutes=start + m)
+            reset = (NOW + dt.timedelta(hours=left)).isoformat()
+            u = CAP.Usage((CAP.Window("five_hour", float(int(used + per_h * m / 60)), reset, per_h),), "login")
+            cost = CAP.chat_cost(u, chats, at, self.p)
+        return cost
+
+    def test_measured_over_the_last_hour(self):
+        self.assertIsNone(self.run_for(15, 32, 8))
+        self.assertAlmostEqual(self.run_for(60, 32, 8, start=16, used=8), 4.0, delta=0.2)
+
+    def test_kept_for_the_next_window_and_when_everybody_waits_at_the_limit(self):
+        c = self.run_for(60, 32, 8)
+        self.assertEqual(self.run_for(60, 0, 8, used=100, start=61), c)
+        self.assertEqual(self.run_for(10, 0, 8, used=0, start=300, left=10), c)
+        self.assertEqual(CAP.chat_cost(None, 3, NOW, self.p), c)
+
+    def test_chats_that_only_save_near_the_end_do_not_look_cheap(self):
+        c = self.run_for(60, 32, 8, used=40)
+        self.assertEqual(self.run_for(90, 2, 8, used=93, start=61), c)
+        self.assertEqual(self.run_for(60, 1, 8, used=10, start=300, left=10), CAP.COST_FLOOR)
+
+    def test_slots_reach_the_target_just_at_the_reset(self):
+        u = CAP.Usage((win(0.0, hours_left=5),))
+        home = {"max_chats": 17, "pace_target_pct": 85}
+        self.assertEqual(CAP.machine_slots(u, home, NOW, 3.4), 5)
+        self.assertEqual(CAP.machine_slots(CAP.Usage((win(40.0, hours_left=4, burn=24),)), home, NOW, 3.4), 3)
+        self.assertEqual(CAP.machine_slots(CAP.Usage((win(40.0, hours_left=1, burn=10),)), home, NOW, 3.4), 13)
+        self.assertEqual(CAP.machine_slots(CAP.Usage((win(85.0, hours_left=1),)), home, NOW, 3.4), 0)
+
+    def test_first_is_served_before_all_others(self):
+        ps = [d("a", "high"), d("b", "first", queued=4), d("c", "normal")]
+        out = CAP.allot(ps, None, HOME, NOW)
+        self.assertEqual((out["b"], out["a"] + out["c"]), (4, 2))
+        self.assertEqual(CAP.allot([d("a", "high"), d("b", "first", queued=9)], None, HOME, NOW), {"a": 0, "b": 6})
+
+
 class AllotTest(unittest.TestCase):
     def test_priorities_split_six_slots_3_2_1(self):
         ps = [d("a", "high"), d("b", "normal"), d("c", "low")]

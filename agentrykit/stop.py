@@ -36,7 +36,7 @@ def stop_project(root: Path) -> list[str]:
     from agentrykit import watcher
     did = []
     p, _ = R.ensure(root)
-    R.set_paused(p.key, True)
+    R.set_paused(p.key, True, stopped=True)
     cfg = B.kit_config(root)
     state = B.kit_state_dir(root)
     try:

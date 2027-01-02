@@ -429,6 +429,7 @@ How chats start
 |---|---|---|---|
 | `launch.permission_mode` | str | `"bypass-with-guard"` | bypass-with-guard = unattended, guard hook required; acceptEdits = safer, may stall on prompts. One of: bypass-with-guard, acceptEdits, default. |
 | `launch.strict_mcp` | bool | `true` | A role with connectors = false gets only its own MCP servers (--strict-mcp-config); the role's servers always load. |
+| `launch.output_limit` | int | `10000` | Worker chats see a shell output longer than this many characters shortened: its beginning and end, and where the full text lies. Diffs stay whole for sub-agents and review tickets. 0 = never shortened. |
 | `launch.slash_commands` | bool | `true` | Slash commands and the skills list in every chat (~4k tokens of context); false = off for all, or roles.<r>.slash_commands = false for one role. |
 | `launch.chrome_roles` | list | `[]` | No longer used: no chat starts with --chrome; browser work goes through Ardia. Kept so configs that still list it stay valid. |
 | `launch.setting_sources` | str | `"project"` | Settings sources for worker chats (project = no personal memory). Without "project" (e.g. user,local) every chat, top and 47 mode too, skips the repo's .claude/settings.json: for a repo whose file is not for the dev chats. |

@@ -69,7 +69,9 @@ def test_a_slots_command_runs_at_nice_19(tmp_path, monkeypatch):
     from c_helpers import TempRepo
     r = TempRepo()
     try:
-        slots.run_in_slot(r.root, "browser", f"sleep 0.5; ps -o nice= -p $$ > {tmp_path}/n", cfg={})
+        # the value comes just after the start: look until it is there, at most 20 seconds
+        slots.run_in_slot(r.root, "browser", f"for i in $(seq 100); do ps -o nice= -p $$ > {tmp_path}/n; "
+                          f"grep -q 19 {tmp_path}/n && break; sleep 0.2; done", cfg={})
         assert (tmp_path / "n").read_text().strip() == "19"
     finally:
         r.cleanup()

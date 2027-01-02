@@ -725,6 +725,14 @@ def autocompact(value: object, default_k: int = 150) -> str:
     return f"{min(AUTOCOMPACT_MAX_K, max(AUTOCOMPACT_MIN_K, k))}k"
 
 
+def _title(state: Path, ticket: str) -> str:
+    """The ticket's title; one that can't be read counts as a review ticket (its diffs stay whole)."""
+    try:
+        return str(B.Board(state).get(ticket)["title"])
+    except Exception:  # noqa: BLE001
+        return "review"
+
+
 def build_command(root: Path, cfg: dict, state: Path, role: str, *, ticket: str = "", account: str = "",
                   model: str = "", effort: str = "", name: str = "", message: str = "",
                   base_env: dict[str, str] | None = None, cwd: Path | None = None,
@@ -798,6 +806,14 @@ def build_command(root: Path, cfg: dict, state: Path, role: str, *, ticket: str 
              "AGENTRYKIT_STATE_DIR": str(state)}
     if ticket:
         extra["AGENTRYKIT_TICKET"] = ticket
+    limit = int(lc.get("output_limit", 10000) or 0)
+    if ticket and limit > 0 and "--settings" in argv:          # worker chats only
+        from agentrykit import cutout
+        hooks = json.loads(argv[argv.index("--settings") + 1]).get("hooks")
+        if hooks:
+            argv = with_settings(argv, {"hooks": {**hooks, "PostToolUse": [guard.cutout_entry()]}})
+            extra["AGENTRYKIT_OUTPUT_LIMIT"] = str(limit)
+            extra["AGENTRYKIT_FULL_DIFFS"] = "1" if cutout.full_diffs(role, _title(state, ticket)) else ""
     extra["AGENT_BROWSER_SESSION"] = browser_session("ak", state.name, role, ticket)   # own Ardia tabs
     env = clean_env(base, account, extra, ensure_shim(state))
     env.setdefault("AGENT_BROWSER_IDLE_TIMEOUT_MS", ARDIA_IDLE_MS)
@@ -809,7 +825,7 @@ def build_command(root: Path, cfg: dict, state: Path, role: str, *, ticket: str 
         except share.ShareError as e:
             raise LaunchError(str(e)) from None
         if moved:                      # a fresh chat, pointed at the one before it
-            message += (f"\n\n(Your earlier chat {logins.get().why_fresh}, so this is a fresh chat. "
+            message += (f"\n\n(Your earlier chat {moved[1] if len(moved) > 1 else logins.get().why_fresh}, so this is a fresh chat. "
                         f"Its transcript is {moved[0]}: read its last lines if you need where it stopped.)")
     argv.append(message)
     return argv, env

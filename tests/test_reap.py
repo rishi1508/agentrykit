@@ -98,10 +98,23 @@ class ReapTest(unittest.TestCase):
         lines = self.run_pass(fh, 16)
         self.assertEqual(len(lines), 1, lines)
 
+    def test_a_plugins_server_is_no_background_work(self):
+        """Every chat has some as children, so a chat that stood still was never closed."""
+        fh = FakeHost()
+        fh.kids["100"] = ["200"]
+        fh.comms["200"], fh.cmds["200"] = "node", "node\0/home/x/.claude/plugins/some/server.js"
+        self.assertEqual(len(self.run_pass(fh, 121)), 1)
+
+    def test_an_open_question_and_a_wait_for_the_limits_reset_keep_the_chat(self):
+        for screen in (" Bash command\n   touch x\n Do you want to proceed?\n \u276f 1. Yes\n   2. No\n",
+                       "Usage limit reached \u00b7 limit resets 3:10am\nContinuing automatically at 3:10am \u00b7 esc to cancel\n\u276f \n"):
+            self.assertEqual(self.run_pass(FakeHost(screen=screen), 200), [], screen)
+
     def test_urgent_background_child_and_heavy_queue_keep_the_chat(self):
         fh = FakeHost()
         fh.kids["100"] = ["200"]
         fh.comms["200"] = "bash"
+        fh.cmds["200"] = "/bin/bash\0-c\0source /home/x/.claude/shell-snapshots/snapshot-bash-1.sh && sleep 9999"
         self.assertEqual(self.run_pass(fh, 200), [], "a live background shell is work")
         fh = FakeHost()
         fh.kids["100"] = ["200"]

@@ -157,7 +157,7 @@ def _idle_close_min(root: Path) -> float:
 def snapshot(p: R.Project) -> dict:
     """Everything one pass needs to know about a project, as plain data."""
     snap = {"key": p.key, "name": p.name, "root": str(p.root), "priority": p.priority, "paused": p.paused,
-            "missing": p.missing}
+            "stopped": p.stopped, "pause_window": p.pause_window, "missing": p.missing}
     if p.missing:
         return snap
     from agentrykit import board as B
@@ -223,11 +223,13 @@ def should_start(snap: dict, allot: int, prev: dict | None) -> str:
     """Why the top chat should start now ("" = it should not). `prev` = this project's last-pass state."""
     if snap.get("missing") or not snap.get("chat") or snap.get("top_pane"):
         return ""
-    if snap.get("paused"):      # `ak stop`: a waiting message is typed in after `ak resume`
+    if snap.get("stopped"):     # `ak stop`: a waiting message is typed in after `ak resume`
         return ""
     real = snap.get("outbox", 0) - snap.get("outbox_fyi", 0)      # a note (--fyi) waits for the next start
     if real > 0:
         return f"{real} message(s) waiting"
+    if snap.get("paused"):      # a pause stops the work, not the messages and the chat's own timers
+        return ""
     if snap.get("queued") and allot > 0:
         return f"{snap['queued']} queued, {allot} slot(s)"
     seen = set((prev or {}).get("attention", snap.get("attention", [])))   # first sight is a baseline
@@ -240,7 +242,7 @@ def should_start(snap: dict, allot: int, prev: dict | None) -> str:
 def watcher_down(snap: dict) -> bool:
     """The project is up (its top chat or a worker runs, it is not stopped) but its watcher died.
     This ticker runs under systemd (`ak home unit`), so it is the one that brings the watcher back."""
-    if snap.get("missing") or snap.get("paused") or snap.get("watcher", True):
+    if snap.get("missing") or snap.get("stopped") or snap.get("watcher", True):
         return False
     return bool(snap.get("top_pane") or snap.get("workers"))
 
@@ -611,12 +613,11 @@ def _window_of(pane: str) -> str:
 
 def _background(pane: str) -> bool:
     """A background command or watch of the chat in `pane` still runs. It would end with the chat, and nobody would
-    hear what it waited for. Claude Code runs each one as a shell of its own that loads the chat's shell snapshot."""
+    hear what it waited for."""
     from agentrykit import reap
     host = reap.Host()
     r = subprocess.run(["tmux", "-u", "display-message", "-p", "-t", pane, "#{pane_pid}"], capture_output=True, text=True)
-    return any("/shell-snapshots/" in host.cmdline(c)
-               for p in reap._chat_pids(r.stdout.strip(), host) for c in host.children(p))
+    return reap.background(reap._chat_pids(r.stdout.strip(), host), host)
 
 
 def _kill_window(window: str) -> None:
@@ -706,21 +707,38 @@ def _weekly_stop_note(usage, home: dict, now: _dt.datetime) -> list[str]:
     return [f"weekly window at {w.used_pct:.0f}%: told the main chat (weekly_cap off)"]
 
 
+def usage_now(now: _dt.datetime | None = None) -> CAP.Usage | None:
+    return _usage([snapshot(p) for p in R.load()], now or _now())
+
+
+def _lift_window_pauses(snaps: list[dict], usage: CAP.Usage | None, now: _dt.datetime) -> list[str]:
+    """A pause set for a usage window ends with it; one a person set never ends here."""
+    did = []
+    for s in snaps:
+        mark = s.get("pause_window")
+        if mark and CAP.window_over(mark, usage, now) and R.lift_window_pause(s["key"], mark):
+            s["paused"] = s["stopped"] = False
+            did.append(f"{s['name']}: the usage window it was paused for is over; resumed")
+    return did
+
+
 def _tick(now: _dt.datetime | None = None, *, dry_run: bool = False) -> list[str]:
     now = now or _now()
     home = R.home()
     snaps = [snapshot(p) for p in R.load()]
     usage = _usage(snaps, now)
+    lifted = [] if dry_run else _lift_window_pauses(snaps, usage, now)
     demands = [CAP.Demand(id=s["key"], priority=s["priority"], queued=s.get("queued", 0), running=s.get("workers", 0),
                           paused=s["paused"], own_max_chats=s.get("max_chats", 16), urgent=s.get("urgent", False)) for s in snaps if not s.get("missing")]
-    slots = CAP.allot(demands, usage, home, now)
+    cost = None if dry_run else CAP.chat_cost(usage, sum(x.running for x in demands), now)
+    slots = CAP.allot(demands, usage, home, now, cost)
     for s in snaps:
         if not s.get("missing"):
             s["allot"] = slots.get(s["key"], 0)
     saved = _load_state()
     old = saved.get("projects", {})
     st: dict[str, dict] = {}
-    did: list[str] = []
+    did: list[str] = lifted
     for s in snaps:
         key, prev = s["key"], old.get(s["key"])
         if s.get("missing"):

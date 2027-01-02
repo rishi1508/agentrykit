@@ -14,6 +14,7 @@ from agentrykit import board as B  # noqa: E402
 from agentrykit import chattimers as CT  # noqa: E402
 from agentrykit import home_tick as HT  # noqa: E402
 from agentrykit import projects as PJ  # noqa: E402
+from agentrykit import registry as R  # noqa: E402
 from agentrykit import share  # noqa: E402
 from agentrykit import up as UP  # noqa: E402
 from agentrykit import watcher as W  # noqa: E402
@@ -159,6 +160,18 @@ class TickTest(THT.TwoProjectTickTest):
         typed = [t for t in self.typed(self.sess("beta")) if "aa11" in t]
         self.assertEqual(len(typed), 1, typed)
         self.assertTrue(typed[0].startswith("[your own timer] aa11, due ") and typed[0].endswith("read the night's log"), typed)
+
+    def test_its_own_timer_starts_the_chat_of_a_paused_project_but_not_of_a_stopped_one(self):
+        self.open_then_close(made("aa11", at(60), "read the night's log"))
+        HT.tick(at(59))
+        R.set_paused("beta", True, stopped=True)
+        did = HT.tick(at(60, 30))
+        self.assertTrue(any("own timer aa11 is due" in d for d in did), did)
+        self.assertFalse(any("start beta's" in d for d in did), did)
+        R.set_paused("beta", True)
+        did = HT.tick(at(61, 30))
+        self.assertTrue(any("start beta's Assistant (1 message" in d for d in did), did)
+        self.assertTrue(R.resolve("beta").paused, "the pause itself stays")
 
     def test_a_timer_due_soon_keeps_the_chat_open(self):
         with mock.patch.object(W, "lead_pane", return_value=None):

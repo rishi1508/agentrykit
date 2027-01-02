@@ -482,6 +482,72 @@ class TwoAtATime(Base):
         self.job(self.b, "b1")
         self.assertEqual([x for x in self.lines() if x[1:] in ("b1", "a3")][:1], ["+b1"])
 
+    def test_the_nearest_deadline_takes_both_places(self):
+        slots.set_deadline("a", time.time() + 3600)
+        for n, secs in (("a1", 5), ("a2", 14)):
+            self.spawn(self.job, self.a, n, secs, cwd=self.tree(n))
+        self.assertTrue(until(lambda: len(self.lines()) == 2), self.lines())
+        self.spawn(self.job, self.b, "b1")
+        self.waiting(1)
+        self.job(self.a, "a3", cwd=self.tree("a3"))
+        self.assertEqual([x for x in self.lines() if x[1:] in ("b1", "a3")][:1], ["+a3"])
+
+    def second(self, *waiters, turn=60):
+        """What keeps project a's second run out beside its first, with these others waiting: (priority, minutes waited)."""
+        (self.dir / "turns.json").write_text(json.dumps({"b": time.time() - turn}))
+        for i, (project, prio, mins) in enumerate((("a", 1, 1), *waiters)):
+            (self.dir / "queue" / f"{i:03d}-{os.getpid()}.q").write_text(json.dumps(
+                {"pid": os.getpid(), "label": project, "project": project, "priority": prio,
+                 "ts": time.time() - mins * 60, "fair": True}))
+        mine = {"project": "a", "tickets": [], "tree": "/a3"}
+        with mock.patch.object(slots, "_holders", lambda d: [{"project": "a", "slot": 0, "tree": "/a1"}]):
+            return slots._second(self.dir, slots._machine_waiters(self.dir),
+                                 self.dir / "queue" / f"000-{os.getpid()}.q", mine, 2, "")
+
+    def test_a_deadline_gives_way_to_p0_a_nearer_one_and_a_long_wait(self):
+        held = "a heavy run of this project is going and another project waits"
+        self.assertEqual(self.second(("b", 1, 5)), held, "no deadline")
+        slots.set_deadline("a", time.time() + 3600)
+        self.assertEqual(self.second(("b", 1, 5)), "")
+        self.assertEqual(self.second(("b", 2, 5)), held, "P0")
+        self.assertEqual(self.second(("b", 1, 31), turn=3600), held, "30 minutes without a turn")
+        self.assertEqual(self.second(("b", 1, 31), turn=600), "")
+        slots.set_deadline("b", time.time() + 1800)
+        self.assertEqual(self.second(("b", 1, 5)), held, "a nearer deadline")
+
+    def test_slot_first_lets_a_project_go_before_another(self):
+        def first(until):
+            (self.dir / "first.json").write_text(json.dumps({"project": "b", "before": ["a"], "until": until, "why": "w"}))
+        first(time.time() + 3600)
+        self.spawn(self.job, self.b, "b1", 3, cwd=self.tree("b1"))
+        self.spawn(self.job, self.b, "b2", 14, cwd=self.tree("b2"))
+        self.assertTrue(until(lambda: len(self.lines()) == 2), (self.lines(), self.errors))
+        self.spawn(self.job, self.a, "a1")
+        self.waiting(1)
+        self.job(self.b, "b3", cwd=self.tree("b3"))
+        self.assertTrue(until(lambda: "-a1" in self.lines()), self.lines())     # nobody of b waits: a's turn
+        self.assertLess(self.lines().index("+b3"), self.lines().index("+a1"))
+
+    def test_who_yields_to_slot_first(self):
+        me, mine = Path("a"), {"project": "a"}
+        b = {"project": "b", "file": Path("b")}
+
+        def yields(w, mine=mine, until=3600):
+            (self.dir / "first.json").write_text(json.dumps({"project": "b", "before": ["a"], "until": time.time() + until, "why": "w"}))
+            return bool(slots._yields(self.dir, [w], me, mine))
+        self.assertTrue(yields(b))
+        self.assertTrue(yields({**b, "hold": True, "why": slots.BESIDE}))
+        self.assertFalse(yields({**b, "hold": True, "why": "needs 9 GB free"}), "it could not start")
+        self.assertFalse(yields({**b, "project": "c"}))
+        self.assertFalse(yields(b, {"project": "a", "live": True}))
+        self.assertFalse(yields(b, {"project": "c"}))
+        slots.set_deadline("b", time.time() + 3600)
+        for i, (p, live) in enumerate((("b", False), ("a", True))):
+            (self.dir / "queue" / f"{i:03d}-{os.getpid()}.q").write_text(json.dumps(
+                {"pid": os.getpid(), "project": p, "priority": 2, "ts": time.time(), "live": live}))
+        self.assertEqual([w["project"] for w in slots._machine_waiters(self.dir)], ["a", "b"], "something live goes first")
+        self.assertFalse(yields(b, until=-1))
+
     def test_no_second_one_in_the_first_place_when_memory_got_short(self):
         self.spawn(self.job, self.a, "a1", 3)
         self.assertTrue(until(lambda: "+a1" in self.lines()))

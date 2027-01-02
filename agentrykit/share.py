@@ -136,6 +136,31 @@ def find_chat(state: Path, key: str, sid: str, dirs: list[Path], target: Path, c
     return sid, False, retired(state, key, dirs, cwd)
 
 
+COLD_SEC = 3600             # the prompt cache of a chat ends after an hour: woken later, it pays for its whole context
+COLD_TOKENS = 60_000        # a smaller chat costs no more than a fresh start
+
+
+def stood_long(state: Path, ticket: str, f: Path, now: float | None = None) -> bool:
+    """This worker chat is cold and big, and it left a handover or checkpoint when it stopped: a fresh chat goes
+    on from that note for less. Without such a note it is resumed."""
+    from agentrykit import asks, board
+    try:
+        last = next((o for o in reversed(asks._records(f, 1 << 20)) if o.get("type") == "assistant"
+                     and not o.get("isApiErrorMessage") and (o.get("message") or {}).get("usage")), None)
+        if not last:
+            return False
+        at, u = asks._time(last["timestamp"]), last["message"]["usage"]
+        size = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        if size < COLD_TOKENS or (now or time.time()) - at.timestamp() < COLD_SEC:
+            return False
+        for n in reversed(board.Board(state).get(ticket).get("notes") or []):
+            if str(n.get("text", "")).lower().startswith(("handover", "checkpoint", "requeued: handover")):
+                return board.parse_time(n["at"]).timestamp() > at.timestamp() - 1800
+    except Exception:  # noqa: BLE001 - unsure: resume it, as always
+        pass
+    return False
+
+
 def session_args(state: Path, cfg: dict, role: str, ticket: str, cwd, env: dict[str, str],
                  moved: list | None = None) -> list[str]:
     """`--resume <id>` when the role's (or ticket's) chat exists, else `--session-id <id>`. The older transcript a
@@ -149,12 +174,16 @@ def session_args(state: Path, cfg: dict, role: str, ticket: str, cwd, env: dict[
         raise ShareError(f"this chat ({sid}) is already open in process {live[0]} on {live[1]}; close it first")
     key = f"{role}:{ticket}" if ticket else role
     sid, there, old = logins.get().find_chat(state, key, sid, dirs, target, cwd)
+    why = ""
     if there and ticket:
         from agentrykit import fullchat
         if fullchat.gave_up(transcript(target, cwd, sid), typed=True):   # resumed, it would end there again
             sid, there, old = logins.get().find_chat(state, key, new_chat(state, key), dirs, target, cwd)
+        elif stood_long(state, ticket, transcript(target, cwd, sid)):
+            sid, there, old = logins.get().find_chat(state, key, new_chat(state, key), dirs, target, cwd)
+            why = "stood for over an hour after its handover"
     if old and moved is not None:
-        moved.append(old)
+        moved += [old, why] if why else [old]
     return ["--resume" if there else "--session-id", sid]
 
 

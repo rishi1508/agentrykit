@@ -20,7 +20,7 @@ from pathlib import Path
 from agentrykit import util
 
 VERSION = 1
-PRIORITIES = ("high", "normal", "low")
+PRIORITIES = ("first", "high", "normal", "low")
 
 
 class RegistryError(Exception):
@@ -34,7 +34,9 @@ class Project:
     root: Path
     priority: str = "normal"
     added: str = ""
-    paused: bool = False
+    paused: bool = False       # no new worker chats; the main chat still starts for a message or its own timer
+    stopped: bool = False      # `ak stop`: paused, and nothing at all starts until `ak resume`
+    pause_window: str = ""     # paused only until this usage window (its reset time) is over; "" = by a person
     missing: bool = False      # root no longer holds .agentrykit/config.toml (view only)
     parent: str | None = None  # the key of the project this one sits under (one level: a parent has no parent)
 
@@ -202,6 +204,8 @@ def _row(key: str, row: dict) -> Project:
     return Project(key=key, name=str(row.get("name") or root.name or key), root=root,
                    priority=str(row.get("priority") or "normal"), added=str(row.get("added", "")),
                    paused=bool(row.get("paused", False)),
+                   stopped=bool(row.get("paused", False) and row.get("stopped", False)),
+                   pause_window=str(row.get("pause_window") or "") if row.get("paused") else "",
                    parent=str(row["parent"]) if row.get("parent") else None,
                    missing=not (root / util.KIT_DIR / util.CONFIG_NAME).is_file())
 
@@ -299,8 +303,32 @@ def set_priority(text: str, priority: str) -> Project:
     return _update(text, priority=priority)
 
 
-def set_paused(text: str, paused: bool) -> Project:
-    return _update(text, paused=paused)
+def set_paused(text: str, paused: bool, *, stopped: bool = False) -> Project:
+    return _update(text, paused=paused, stopped=paused and stopped, pause_window="")
+
+
+def pause_for_window(text: str, resets_at: str) -> Project:
+    """Pause until this usage window is over (the machine ticker lifts it). A pause somebody set stays theirs."""
+    with util.file_lock(lock_path()):
+        p = resolve(text)
+        data = _read()
+        row = data["projects"][p.key]
+        if not p.paused or p.pause_window:
+            row.update(paused=True, stopped=False, pause_window=resets_at)
+            _write(data)
+        return _row(p.key, row)
+
+
+def lift_window_pause(key: str, resets_at: str) -> bool:
+    """Undo the pause set for that window, and only that one: False when a person has paused, stopped or resumed since."""
+    with util.file_lock(lock_path()):
+        data = _read()
+        row = data["projects"].get(key) or {}
+        if not row.get("paused") or not resets_at or row.get("pause_window") != resets_at:
+            return False
+        row.update(paused=False, stopped=False, pause_window="")
+        _write(data)
+        return True
 
 
 def set_parent(text: str, parent: str | None) -> Project:

@@ -186,13 +186,14 @@ def _save(name: str, d) -> None:
     util.atomic_write(_dir() / name, json.dumps(d, indent=1), mode=0o600)
 
 
-def allowed(project: str, tickets: list[str], text: str, now: float | None = None) -> str:
-    """The exception that lets this run start by day ("" = none)."""
+def allowed(project: str, tickets: list[str], text: str, now: float | None = None, secs: float = 0) -> str:
+    """The exception that lets this run of `secs` start by day ("" = none). One for the whole project goes before those
+    of its tickets."""
     now = time.time() if now is None else now
-    for a in _load("day-allow.json", []):
-        if a.get("project") == project and a.get("ticket") in tickets and now < float(a.get("until") or 0) \
+    for a in sorted(_load("day-allow.json", []), key=lambda a: a.get("ticket") != "project"):
+        if a.get("project") == project and a.get("ticket") in ("project", *tickets) and now < float(a.get("until") or 0) \
                 and (not a.get("only") or any(w.lower() in text.lower() for w in a["only"])):
-            return f"{a['ticket']}: {a.get('why', '')}"
+            return "" if secs > float(a.get("max_min") or 1e9) * 60 else f"{a['ticket']}: {a.get('why', '')}"
     return ""
 
 
@@ -255,7 +256,7 @@ def too_long(root: Path, cfg: dict, cmd: list[str], label: str, stated: float | 
         why = f"it states {_mins(stated)} (--max-hold) and has no earlier run; if it is short, say --max-hold {most / 60:g}"
     else:
         return ""
-    if ok := allowed(project, tickets_in(cfg, label), f"{label} {shlex.join(cmd)}"):
+    if ok := allowed(project, tickets_in(cfg, label), f"{label} {shlex.join(cmd)}", secs=last or stated or 0):
         log_event(root, "day_run_allowed", why=ok, label=label[:200])
         return ""
     return why
@@ -440,7 +441,10 @@ def _cmd_allow(a) -> int:
     if role and role not in ("main", R.top_role(cfg)):
         print("ak slot allow: an exception is given by the top chat or the owner; ask there", file=sys.stderr)
         return 2
-    project, ticket = cfg_get(cfg, "project.name", "") or root.name, norm_id(a.ticket)
+    project, ticket = cfg_get(cfg, "project.name", "") or root.name, a.ticket if a.ticket == "project" else norm_id(a.ticket)
+    if ticket == "project" and not a.off and not a.max_min:
+        print("ak slot allow project: say up to how long: --max-min 20", file=sys.stderr)
+        return 2
     until = 0.0
     if not a.off:
         try:
@@ -453,10 +457,48 @@ def _cmd_allow(a) -> int:
     with file_lock(_dir() / "day-allow.lock"):
         d = [x for x in d if (x["project"], x["ticket"]) != (project, ticket)]
         if until:
-            d.append({"project": project, "ticket": ticket, "until": until, "why": a.why, "only": a.only or []})
+            d.append({"project": project, "ticket": ticket, "until": until, "why": a.why, "only": a.only or [], "max_min": a.max_min})
         _save("day-allow.json", d)
     log_event(root, "day_run_allow", ticket=ticket, until=a.until, why=a.why, only=a.only or [], off=a.off)
-    print(f"{project} {ticket}: " + (f"long runs may start by day until {a.until}" if until else "no exception any more"))
+    print(f"{project} {ticket}: " + (f"{f'runs up to {a.max_min:g} min' if a.max_min else 'long runs'} may start by day until {a.until}" if until else "no exception any more"))
+    return 0
+
+
+def _cmd_first(a) -> int:
+    from agentrykit import owner, slots, util
+    from agentrykit import roles as R
+    from agentrykit._ccommon import repo_root
+    f = slots.machine_dir() / "first.json"
+    if not (a.before or a.off):
+        try:
+            d = json.loads(f.read_text())
+            on = d["until"] > time.time()
+        except (OSError, ValueError, KeyError, TypeError):
+            on = False
+        print(f"{d['project']} before {', '.join(d['before'])} until {time.strftime('%d %b %H:%M', time.localtime(d['until']))}: {d['why']}"
+              if on else "no project goes first")
+        return 0
+    root = repo_root()
+    cfg = load_config(root)
+    role = owner.chat_role()
+    if role and role not in ("main", R.top_role(cfg)):
+        print("ak slot first: the top chat or the owner says which project goes first; ask there", file=sys.stderr)
+        return 2
+    project = cfg_get(cfg, "project.name", "") or root.name
+    if a.off:
+        f.unlink(missing_ok=True)
+        print("no project goes first")
+    else:
+        try:
+            until = time.mktime(time.strptime(a.until, "%Y-%m-%d %H:%M"))
+        except ValueError:
+            until = 0.0
+        if until <= time.time() or not a.why:
+            print('ak slot first: give --until "YYYY-MM-DD HH:MM" (in the future) and --why', file=sys.stderr)
+            return 2
+        util.atomic_write(f, json.dumps({"project": project, "before": a.before, "until": until, "why": a.why}), mode=0o600)
+        print(f"{project}: its waiting runs go before those of {', '.join(a.before)} until {a.until}")
+    log_event(root, "slot_first", project=project, before=a.before or [], until=a.until, why=a.why, off=a.off)
     return 0
 
 
@@ -478,12 +520,19 @@ def register(ss) -> None:
     n.add_argument("--rm", type=int, metavar="N", help="take a waiting run off the list")
     n.set_defaults(func=_cmd_night)
     al = ss.add_parser("allow", help="let a ticket's long runs start by day until a time (no ticket: list the exceptions)")
-    al.add_argument("ticket", nargs="?", default="")
+    al.add_argument("ticket", nargs="?", default="", help="T-n, or `project` for all its runs (with --max-min)")
+    al.add_argument("--max-min", type=float, default=0, metavar="N", help="only runs up to N minutes")
     al.add_argument("--until", default="", metavar='"YYYY-MM-DD HH:MM"')
     al.add_argument("--why", default="", help="whose word, and for what (kept and logged)")
     al.add_argument("--only", nargs="+", metavar="WORD", help="only runs with one of these words in label or command")
     al.add_argument("--off", action="store_true", help="end the exception now")
     al.set_defaults(func=_cmd_allow)
+    fi = ss.add_parser("first", help="this project's waiting runs go before another project's until a time (nothing: show it)")
+    fi.add_argument("--before", nargs="+", metavar="PROJECT", help="the projects that wait; their runs with --full-ok do not")
+    fi.add_argument("--until", default="", metavar='"YYYY-MM-DD HH:MM"')
+    fi.add_argument("--why", default="", help="whose word, and for what (kept and logged)")
+    fi.add_argument("--off", action="store_true", help="end it now")
+    fi.set_defaults(func=_cmd_first)
     dy = ss.add_parser("day", help="switch the three day rules off or on for the whole machine (nothing: show them)")
     dy.add_argument("what", nargs="?", choices=("on", "off"))
     dy.set_defaults(func=_cmd_day)
