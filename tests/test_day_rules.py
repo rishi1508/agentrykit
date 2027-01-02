@@ -157,15 +157,15 @@ class ByDay(Base):
             self.assertEqual(self.start()[0], 0)
 
     def test_no_password_is_stored(self):
-        self.CMD = ["sh", "-c", "DB_PASSWORD=abc touch ran"]
+        self.CMD = ["sh", "-c", "DB_PASSWORD=z-z touch ran"]
         rc, said, did = self.start("--max-hold", "30")
         self.assertEqual((rc, did, self.list()), (3, False, []))
         self.assertIn("could not go on the night list", said)
         self.CMD = ["true"]
-        with mock.patch.dict(os.environ, {"NODE_AUTH_TOKEN": "abc", "NODE_ENV": "test"}):
+        with mock.patch.dict(os.environ, {"NODE_AUTH_TOKEN": "z-z", "NODE_ENV": "test"}):
             self.start("--max-hold", "30")
         self.assertEqual(self.list()[0]["env"].get("NODE_ENV"), "test")
-        self.assertNotIn("abc", json.dumps(self.list()))
+        self.assertNotIn("z-z", json.dumps(self.list()))
 
 
 class AtNight(Base):
